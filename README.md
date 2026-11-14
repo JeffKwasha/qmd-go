@@ -235,6 +235,9 @@ make build
 ./qmd --help
 ./qmd status
 go test -tags fts5 ./...
+
+# Build and install in one step (DEST overrides the target file or directory)
+./install.sh
 ```
 
 ### Testing the GGUF build

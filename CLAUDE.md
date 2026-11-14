@@ -44,6 +44,7 @@ qmd query <query>                 # Hybrid search (BM25 + vector, RRF)
 qmd mcp                           # Run MCP server (stdio)
 qmd cleanup                       # Remove cache, orphaned data, vacuum DB
 qmd --version                     # Version, build stamp, backend and default model
+./install.sh                      # Build with fts5 and install (DEST=... overrides)
 ```
 
 ## Collection Management
