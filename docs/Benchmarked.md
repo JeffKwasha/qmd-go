@@ -1,0 +1,96 @@
+# Benchmarked — qmd-go agentic memory (LongMemEval retrieval)
+
+Results log for the benchmark specified in [benchmarking.md](benchmarking.md).
+Append-only: one block per run. Retrieval metrics only (session-level
+Recall@k / NDCG@10 vs `answer_session_ids`); **not** QA accuracy. Abstention
+questions excluded from scoring and counted.
+
+## Run 1 — 2026-12-14 · oracle tier · FTS-only
+
+| Field | Value |
+|---|---|
+| Branch / commit | `feat/agentic-memory` @ `384fb00` (+ harness changes, uncommitted at run time) |
+| Dataset | `longmemeval_oracle.json` (xiaowu0162/longmemeval-cleaned @ `98d7416c…`), 15,388,478 bytes |
+| Dataset sha256 | `821a2034d219ab45846873dd14c14f12cfe7776e73527a483f9dac095d38620c` |
+| Arms | `fts`, `memory` (identical pre-embeddings: FTS-only store) |
+| Embedding model | `n/a (FTS-only)` — endpoint down (`llama-swap`) |
+| Scored / abstention excluded | 470 / 30 (of 500) |
+| Budget violations | 0 |
+
+| Category | n | Arm | R@1 | R@5 | R@10 | NDCG@10 | p50 ms | p90 ms |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| knowledge-update | 72 | fts / memory | 0.215 | 0.299 | 0.299 | 0.329 | 0.3 | 0.5 |
+| multi-session | 121 | fts / memory | 0.029 | 0.035 | 0.035 | 0.042 | 0.3 | 0.4 |
+| single-session-assistant | 56 | fts / memory | 0.018 | 0.018 | 0.018 | 0.018 | 0.3 | 0.4 |
+| single-session-preference | 30 | fts / memory | 0.133 | 0.133 | 0.133 | 0.133 | 0.2 | 0.3 |
+| single-session-user | 64 | fts / memory | 0.344 | 0.344 | 0.344 | 0.344 | 0.2 | 0.3 |
+| temporal-reasoning | 127 | fts / memory | 0.020 | 0.024 | 0.024 | 0.030 | 0.3 | 0.4 |
+| **OVERALL** | **470** | **fts / memory** | **0.103** | **0.119** | **0.119** | **0.127** | **0.3** | **0.4** |
+
+Note: oracle haystacks contain evidence sessions only (plus distractors per
+question ≈ 2 sessions/question here). Ranking quality is measured without
+full-distractor noise; the S tier below is the publishable number.
+
+## Run 2 — 2026-12-14 · S tier (full haystacks) · FTS-only
+
+| Field | Value |
+|---|---|
+| Branch / commit | `feat/agentic-memory` (harness changes committed with this file) |
+| Dataset | `longmemeval_s_cleaned.json` (xiaowu0162/longmemeval-cleaned @ `98d7416c…`), 277,383,467 bytes |
+| Dataset sha256 | `d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442` |
+| Arms | `fts`, `memory` (FTS-only store; memory arm = hybrid path with no vectors present) |
+| Embedding model | `n/a (FTS-only)` |
+| Scored / abstention excluded | 470 / 30 (of 500) |
+| Empty FTS results (`empty_fts`) | **393 / 470 (84%)** — FTS5 AND-matching returns nothing for most natural questions |
+| Budget violations | 0 |
+| Wall time | 8m51s |
+
+| Category | n | R@1 | R@5 | R@10 | NDCG@10 | p50 ms | p90 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| knowledge-update | 72 | 0.208 | 0.299 | 0.299 | 0.324 | 1.0 | 1.7 |
+| multi-session | 121 | 0.027 | 0.035 | 0.035 | 0.041 | 0.8 | 1.3 |
+| single-session-assistant | 56 | 0.018 | 0.018 | 0.018 | 0.018 | 1.5 | 2.5 |
+| single-session-preference | 30 | 0.067 | 0.100 | 0.133 | 0.098 | 1.1 | 1.7 |
+| single-session-user | 64 | 0.328 | 0.344 | 0.344 | 0.338 | 0.8 | 1.4 |
+| temporal-reasoning | 127 | 0.017 | 0.024 | 0.024 | 0.028 | 1.0 | 1.8 |
+| **OVERALL** | **470** | **0.095** | **0.117** | **0.119** | **0.122** | **0.9** | **1.8** |
+
+(Both arms identical: with no embeddings in the store, `memory_recall`'s
+hybrid search degenerates to the FTS arm, and its frontmatter filter
+(`key=longmemeval`, `status=active` default) passes every ingested note.)
+
+## Reading these numbers (honest)
+
+- **FTS floor is real**: paper BM25 R@5 ≈ 51% is *oracle-tier* BM25 with
+  the paper's own query handling. Our 11.9% is **full-S, raw-question,
+  AND-strict FTS5** — 84% of questions return *zero* hits because every
+  query term must appear in a single session. This is a known qmd-go BM25
+  property, not a memory-system result: it says lexical-only retrieval on
+  conversational questions is inadequate, which is exactly why the vector
+  arm matters.
+- **The `memory` arm adds nothing yet** — by construction (no vectors, no
+  summaries, no contradiction judge). Its value proposition (budgeting,
+  partitioning, supersession) is correctness/ergonomics, validated by the
+  hermetic unit bench (9/9), not by this retrieval score.
+- **Not comparable to**: MemPalace 96.6% / agentmemory 95.2% (R@5 with
+  vectors + different ingestion), Mem0 93.4% (QA accuracy), OMEGA 95.4%
+  (QA accuracy). Compare only within the retrieval family and only with
+  the same tier/ingestion.
+- **Next runs that would move the number**: (1) `memory-vec` arm once an
+  embedding endpoint is up — the single biggest expected lever;
+  (2) query rewriting (term dropping / OR-relaxation) for the FTS arm.
+
+## Reproduce
+
+```bash
+go build -tags fts5 -o /tmp/qmd-bench ./cmd/qmd
+QMD_BENCH_DATA=~/wrk/benchmarks/longmemeval/longmemeval_s_cleaned.json \
+  go test -tags fts5 -run LongMemEval -v ./cmd/qmd/ 2>&1 | tee s-run.txt
+# vector arm: start embedding endpoint, then
+QMD_BENCH_VECTORS=1 QMD_EMBED_MODEL=<model> OLLAMA_HOST=http://localhost:8123/v1 \
+  QMD_BENCH_DATA=~/wrk/benchmarks/longmemeval/longmemeval_s_cleaned.json \
+  go test -tags fts5 -run LongMemEval -v ./cmd/qmd/ 2>&1 | tee s-run-vec.txt
+```
+
+Full method: [benchmarking.md](benchmarking.md). Raw logs:
+`~/wrk/benchmarks/longmemeval/s-run-fts.txt` (host-local, not in repo).
