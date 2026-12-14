@@ -149,6 +149,7 @@ func newServer(sources []indexSource) *mcp.Server {
 		Name:        "status",
 		Description: "Show the status of the QMD index: collections and document counts.",
 	}, statusTool(sources))
+	registerMemoryTools(server, sources)
 
 	return server
 }
