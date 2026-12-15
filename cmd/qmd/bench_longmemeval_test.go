@@ -223,11 +223,6 @@ func TestLongMemEval(t *testing.T) {
 		}
 		for si, sess := range q.HaystackSessions {
 			sid := fmt.Sprintf("s%03d", si)
-			if si < len(q.HaystackDates) {
-				// session ids in the dataset are opaque; the harness uses
-				// positional ids and maps answer positions via index.
-			}
-			_ = sid
 			var b strings.Builder
 			fmt.Fprintf(&b, "---\ntype: memory\nkind: episodic\nkey: longmemeval\n")
 			date := ""
@@ -238,9 +233,27 @@ func TestLongMemEval(t *testing.T) {
 				fmt.Fprintf(&b, "created: '%s'\nupdated: '%s'\n", date, date)
 			}
 			fmt.Fprintf(&b, "model: beam-free\nstatus: active\nsource: longmemeval:%s\n---\n\n# %s\n\n", sid, sid)
+			// DRY ingestion v2 (user rule, 2026-12-14): ONE condensed
+			// summary note per session (≤1200 chars) — memory space is
+			// precious; ~53 files/embed calls per question, not ~204
+			// turn-chunk files. Full turn text is NOT stored (that was
+			// the v1 waste: 550 turns → 204 chunks for one concept).
+			// Trade-off: session-summary granularity (hermes-lcm's
+			// deterministic_session_summary does the same); turn-level
+			// precision is lost, which Benchmarked.md must disclose.
+			var parts []string
 			for _, turn := range sess {
-				fmt.Fprintf(&b, "%s: %s\n", turn.Role, strings.ReplaceAll(turn.Content, "\n", " "))
+				parts = append(parts, turn.Role+": "+strings.ReplaceAll(turn.Content, "\n", " "))
 			}
+			summary := strings.Join(parts, " ")
+			summary = strings.Join(strings.Fields(summary), " ")
+			if summary == "" {
+				summary = "(empty session)"
+			}
+			if len(summary) > 1200 {
+				summary = summary[:1200]
+			}
+			fmt.Fprintln(&b, summary)
 			if err := os.WriteFile(filepath.Join(memoRoot, "episodic", sid+".md"), []byte(b.String()), 0o644); err != nil {
 				t.Fatalf("write session: %v", err)
 			}
@@ -256,7 +269,11 @@ func TestLongMemEval(t *testing.T) {
 			t.Fatalf("IndexFiles: %v", err)
 		}
 		if vectors {
-			if err := embedAll(st); err != nil {
+			if err := embedAll(st, func(done, total int) {
+				if done%25 == 0 || done == total {
+					t.Logf("q%d embed %d/%d chunks", qi, done, total)
+				}
+			}); err != nil {
 				st.Close()
 				t.Fatalf("embed: %v", err)
 			}
@@ -328,7 +345,7 @@ func TestLongMemEval(t *testing.T) {
 			cat(q.category(), arm).latencyMs = append(cat(q.category(), arm).latencyMs, lat)
 		}
 		st.Close()
-		if (qi+1)%50 == 0 {
+		if (qi+1)%10 == 0 {
 			t.Logf("progress %d/%d scored=%d abst=%d elapsed=%s", qi+1, len(questions), scored, abstention, time.Since(startAll))
 		}
 	}
@@ -364,7 +381,16 @@ func TestLongMemEval(t *testing.T) {
 // embedAll embeds every chunk in the store, mirroring cmd/qmd/embed.go's
 // loop (same chunking, same formatted input). Used only by the optional
 // memory-vec arm; requires a reachable embedding endpoint.
-func embedAll(st *store.Store) error {
+//
+// SERIAL by design. History (2026-12-14): a worker-pool version deadlocked
+// (concurrent InsertEmbedding against one *sql.DB) and sat silent for 89
+// minutes; the sequential version timed out only because go test's default
+// 600s panic fired — callers pass -timeout explicitly. Serial + retry-with-
+// backoff (llama-swap concurrency_limit) is the known-good path; do not
+// parallelize writes to this store without a lock around InsertEmbedding.
+// Progress is reported via onProgress so long runs emit observable output
+// at <1min intervals (standing user rule).
+func embedAll(st *store.Store, onProgress func(done, total int)) error {
 	if err := st.EnsureEmbeddingBlobTable(); err != nil {
 		return err
 	}
@@ -380,7 +406,11 @@ func embedAll(st *store.Store) error {
 	if err != nil {
 		return err
 	}
-	now := time.Now()
+	total := 0
+	for _, h := range hashes {
+		total += len(store.ChunkDocument(h.Body, store.ChunkSizeChars, store.ChunkOverlapChars))
+	}
+	done := 0
 	for _, h := range hashes {
 		title := extractTitle(h.Body)
 		if title == "" {
@@ -390,12 +420,27 @@ func embedAll(st *store.Store) error {
 			}
 		}
 		for seq, ch := range store.ChunkDocument(h.Body, store.ChunkSizeChars, store.ChunkOverlapChars) {
-			result, err := client.Embed(formatDocForEmbedding(ch.Text, title))
+			var result *llm.EmbeddingResult
+			var err error
+			for attempt := 0; attempt < 6; attempt++ {
+				result, err = client.Embed(formatDocForEmbedding(ch.Text, title))
+				if err == nil {
+					break
+				}
+				if !strings.Contains(err.Error(), "Too many requests") && !strings.Contains(err.Error(), "rate_limit") {
+					break
+				}
+				time.Sleep(time.Duration(1<<attempt) * 250 * time.Millisecond)
+			}
 			if err != nil {
 				return fmt.Errorf("embed %s chunk %d: %w", h.Path, seq, err)
 			}
-			if err := st.InsertEmbedding(h.Hash, seq, ch.Pos, result.Embedding, model, now); err != nil {
+			if err := st.InsertEmbedding(h.Hash, seq, ch.Pos, result.Embedding, model, time.Now()); err != nil {
 				return err
+			}
+			done++
+			if onProgress != nil {
+				onProgress(done, total)
 			}
 		}
 	}
