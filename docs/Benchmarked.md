@@ -89,6 +89,39 @@ notes collapses to ~0 (465/470 empty) — summaries strip the lexical
 overlap FTS needs; vectors carry the run. Latency ~52 ms p50 (vector
 search + embed-query), still interactive.
 
+## Run 4 — 2026-12-14 · S tier · jina-v5 embed + jina-tiny rerank
+
+| Field | Value |
+|---|---|
+| Branch / commit | `feat/agentic-memory` (rerank stage `6b69720`) |
+| Dataset | `longmemeval_s_cleaned.json` @ `98d7416c…`, sha256 `d6f21ea9…` |
+| Arms | `memory` (≡ `memory-vec`); rerank on (QMD_RERANK_MODEL set) |
+| Embedding model | `jina-v5-small-text-matching` (llama-swap API) |
+| Reranker | `jina-reranker-v1-tiny-en`, top-20 |
+| Ingestion | Summary notes (as Run 3) |
+| Scored / abstention excluded | 470 / 30 |
+| Budget violations | 0 |
+| Wall time | 88m19s (embedding-bound, serial) |
+
+Subset A/B (30q) that selected this config: jina-v5 embed R@5 0.800 >
+gemma+q3-rerank 0.733 = gemma+jina-tiny 0.733 > gemma 0.600 > gemma+r3 0.400.
+Jina-tiny rerank ≈ q3 accuracy (ΔNDCG 0.001) at ~14× lower latency.
+
+| Category | n | R@1 | R@5 | R@10 | NDCG@10 | p50 ms | p90 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| knowledge-update | 72 | 0.403 | 0.819 | 0.903 | 0.815 | 438 | 585 |
+| multi-session | 121 | 0.385 | 0.870 | 0.933 | 0.891 | 517 | 651 |
+| single-session-assistant | 56 | 0.911 | 0.982 | 0.982 | 0.950 | 476 | 523 |
+| single-session-preference | 30 | 0.533 | 0.800 | 0.900 | 0.711 | 486 | 647 |
+| single-session-user | 64 | 0.500 | 0.750 | 0.875 | 0.677 | 475 | 592 |
+| temporal-reasoning | 127 | 0.438 | 0.866 | 0.929 | 0.876 | 510 | 593 |
+| **OVERALL** | **470** | **0.490** | **0.854** | **0.923** | **0.842** | **488** | **598** |
+
+vs Run 3 (gemma, no rerank): R@5 0.818 → **0.854** (+3.6 pts),
+NDCG 0.814 → 0.842. Latency p50 52 ms → 488 ms (reranker + slower
+embedder). Rerank gains are modest at full-S; most of the lift over
+Run 2 is vectors + the jina-v5 embedder.
+
 ## Reading these numbers (honest)
 
 - **FTS floor is real**: paper BM25 R@5 ≈ 51% is *oracle-tier* BM25 with
