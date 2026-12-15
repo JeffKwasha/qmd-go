@@ -233,14 +233,8 @@ func TestLongMemEval(t *testing.T) {
 				fmt.Fprintf(&b, "created: '%s'\nupdated: '%s'\n", date, date)
 			}
 			fmt.Fprintf(&b, "model: beam-free\nstatus: active\nsource: longmemeval:%s\n---\n\n# %s\n\n", sid, sid)
-			// DRY ingestion v2 (user rule, 2026-12-14): ONE condensed
-			// summary note per session (≤1200 chars) — memory space is
-			// precious; ~53 files/embed calls per question, not ~204
-			// turn-chunk files. Full turn text is NOT stored (that was
-			// the v1 waste: 550 turns → 204 chunks for one concept).
-			// Trade-off: session-summary granularity (hermes-lcm's
-			// deterministic_session_summary does the same); turn-level
-			// precision is lost, which Benchmarked.md must disclose.
+			// DRY: one condensed summary note per session (<=1200 chars).
+			// ~53 files/question; full turns not stored.
 			var parts []string
 			for _, turn := range sess {
 				parts = append(parts, turn.Role+": "+strings.ReplaceAll(turn.Content, "\n", " "))
@@ -382,14 +376,8 @@ func TestLongMemEval(t *testing.T) {
 // loop (same chunking, same formatted input). Used only by the optional
 // memory-vec arm; requires a reachable embedding endpoint.
 //
-// SERIAL by design. History (2026-12-14): a worker-pool version deadlocked
-// (concurrent InsertEmbedding against one *sql.DB) and sat silent for 89
-// minutes; the sequential version timed out only because go test's default
-// 600s panic fired — callers pass -timeout explicitly. Serial + retry-with-
-// backoff (llama-swap concurrency_limit) is the known-good path; do not
-// parallelize writes to this store without a lock around InsertEmbedding.
-// Progress is reported via onProgress so long runs emit observable output
-// at <1min intervals (standing user rule).
+// embedAll: serial embedding (concurrent InsertEmbedding on one *sql.DB
+// deadlocks). Retry/backoff on rate limit. onProgress for observability.
 func embedAll(st *store.Store, onProgress func(done, total int)) error {
 	if err := st.EnsureEmbeddingBlobTable(); err != nil {
 		return err
