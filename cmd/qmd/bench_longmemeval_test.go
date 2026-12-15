@@ -376,8 +376,9 @@ func TestLongMemEval(t *testing.T) {
 // loop (same chunking, same formatted input). Used only by the optional
 // memory-vec arm; requires a reachable embedding endpoint.
 //
-// embedAll: serial embedding (concurrent InsertEmbedding on one *sql.DB
-// deadlocks). Retry/backoff on rate limit. onProgress for observability.
+// embedAll: batched embedding (one request per batch of chunks).
+// Serial writes to the store (concurrent InsertEmbedding on one *sql.DB
+// deadlocks); the HTTP round-trip amortizes over the batch.
 func embedAll(st *store.Store, onProgress func(done, total int)) error {
 	if err := st.EnsureEmbeddingBlobTable(); err != nil {
 		return err
@@ -394,11 +395,11 @@ func embedAll(st *store.Store, onProgress func(done, total int)) error {
 	if err != nil {
 		return err
 	}
-	total := 0
-	for _, h := range hashes {
-		total += len(store.ChunkDocument(h.Body, store.ChunkSizeChars, store.ChunkOverlapChars))
+	type chunkJob struct {
+		hash, text string
+		seq, pos   int
 	}
-	done := 0
+	var jobs []chunkJob
 	for _, h := range hashes {
 		title := extractTitle(h.Body)
 		if title == "" {
@@ -408,28 +409,43 @@ func embedAll(st *store.Store, onProgress func(done, total int)) error {
 			}
 		}
 		for seq, ch := range store.ChunkDocument(h.Body, store.ChunkSizeChars, store.ChunkOverlapChars) {
-			var result *llm.EmbeddingResult
-			var err error
-			for attempt := 0; attempt < 6; attempt++ {
-				result, err = client.Embed(formatDocForEmbedding(ch.Text, title))
-				if err == nil {
-					break
-				}
-				if !strings.Contains(err.Error(), "Too many requests") && !strings.Contains(err.Error(), "rate_limit") {
-					break
-				}
-				time.Sleep(time.Duration(1<<attempt) * 250 * time.Millisecond)
+			jobs = append(jobs, chunkJob{hash: h.Hash, seq: seq, pos: ch.Pos,
+				text: formatDocForEmbedding(ch.Text, title)})
+		}
+	}
+	total := len(jobs)
+	const batchSize = 32
+	for start := 0; start < total; start += batchSize {
+		end := start + batchSize
+		if end > total {
+			end = total
+		}
+		texts := make([]string, 0, end-start)
+		for _, j := range jobs[start:end] {
+			texts = append(texts, j.text)
+		}
+		var results []*llm.EmbeddingResult
+		var err error
+		for attempt := 0; attempt < 6; attempt++ {
+			results, err = client.EmbedBatch(texts)
+			if err == nil {
+				break
 			}
-			if err != nil {
-				return fmt.Errorf("embed %s chunk %d: %w", h.Path, seq, err)
+			if !strings.Contains(err.Error(), "Too many requests") && !strings.Contains(err.Error(), "rate_limit") {
+				break
 			}
-			if err := st.InsertEmbedding(h.Hash, seq, ch.Pos, result.Embedding, model, time.Now()); err != nil {
+			time.Sleep(time.Duration(1<<attempt) * 250 * time.Millisecond)
+		}
+		if err != nil {
+			return fmt.Errorf("embed batch %d-%d: %w", start, end, err)
+		}
+		for i, j := range jobs[start:end] {
+			if err := st.InsertEmbedding(j.hash, j.seq, j.pos, results[i].Embedding, model, time.Now()); err != nil {
 				return err
 			}
-			done++
-			if onProgress != nil {
-				onProgress(done, total)
-			}
+		}
+		if onProgress != nil {
+			onProgress(end, total)
 		}
 	}
 	return nil

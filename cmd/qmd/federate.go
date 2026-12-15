@@ -348,6 +348,7 @@ func runVectors(sources []indexSource, query string, limit int, minScore float64
 // indexes. Nesting the fusions is what keeps a keyword-only or vector-only
 // index useful in a federated answer.
 func runHybrid(sources []indexSource, query string, limit int, collection string, minScore float64) ([]fusedHit, error) {
+	query = expandQuery(query)
 	var lists [][]fusedHit
 	var errs []error
 	answered := false

@@ -164,6 +164,18 @@ func (c *puregoClient) Embed(text string) (*EmbeddingResult, error) {
 	}, nil
 }
 
+func (c *puregoClient) EmbedBatch(texts []string) ([]*EmbeddingResult, error) {
+	out := make([]*EmbeddingResult, len(texts))
+	for i, t := range texts {
+		r, err := c.Embed(t)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = r
+	}
+	return out, nil
+}
+
 func (c *puregoClient) Generate(prompt string) (string, error) {
 	return "", fmt.Errorf("Generate not implemented for purego embedding client")
 }

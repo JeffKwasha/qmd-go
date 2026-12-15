@@ -55,6 +55,18 @@ func (c *ggufClient) Embed(text string) (*EmbeddingResult, error) {
 	}, nil
 }
 
+func (c *ggufClient) EmbedBatch(texts []string) ([]*EmbeddingResult, error) {
+	out := make([]*EmbeddingResult, len(texts))
+	for i, t := range texts {
+		r, err := c.Embed(t)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = r
+	}
+	return out, nil
+}
+
 func (c *ggufClient) Generate(prompt string) (string, error) {
 	return "", fmt.Errorf("Generate not implemented for GGUF embedding client")
 }
