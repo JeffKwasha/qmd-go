@@ -59,6 +59,36 @@ full-distractor noise; the S tier below is the publishable number.
 hybrid search degenerates to the FTS arm, and its frontmatter filter
 (`key=longmemeval`, `status=active` default) passes every ingested note.)
 
+## Run 3 — 2026-12-14 · S tier · vectors (summary ingestion)
+
+| Field | Value |
+|---|---|
+| Branch / commit | `feat/agentic-memory` (serial-embed + DRY ingestion fixes) |
+| Dataset | `longmemeval_s_cleaned.json` @ `98d7416c…`, sha256 `d6f21ea9…` (same as Run 2) |
+| Arms | `fts`, `memory`, `memory-vec` (memory ≡ memory-vec: store embedded before both) |
+| Embedding model | `embeddinggemma-2` via llama-swap (`OLLAMA_HOST=http://localhost:8123/v1`, `QMD_EMBED_BACKEND=api`) |
+| Ingestion | **Summary notes**: one condensed session note (≤1200 chars), ~53 embeds/question (Run 2 used full-turn files) |
+| Scored / abstention excluded | 470 / 30 |
+| Budget violations | 0 |
+| Wall time | 34m24s |
+
+| Category | n | Arm | R@1 | R@5 | R@10 | NDCG@10 | p50 ms | p90 ms |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| knowledge-update | 72 | fts | 0.014 | 0.021 | 0.021 | 0.022 | 0.5 | 0.8 |
+| | | memory | 0.389 | 0.819 | 0.875 | 0.806 | 51.6 | 59.6 |
+| multi-session | 121 | memory | 0.361 | 0.862 | 0.928 | 0.868 | 49.7 | 57.1 |
+| single-session-assistant | 56 | memory | 0.982 | 0.982 | 1.000 | 0.988 | 61.2 | 63.2 |
+| single-session-preference | 30 | memory | 0.600 | 0.833 | 0.933 | 0.770 | 49.9 | 59.2 |
+| single-session-user | 64 | memory | 0.469 | 0.625 | 0.734 | 0.589 | 49.0 | 55.5 |
+| temporal-reasoning | 127 | memory | 0.389 | 0.795 | 0.924 | 0.814 | 53.1 | 64.0 |
+| **OVERALL** | **470** | **fts** | **0.005** | **0.006** | **0.006** | **0.007** | **0.6** | **1.0** |
+| | | **memory** | **0.477** | **0.818** | **0.901** | **0.814** | **51.6** | **62.2** |
+
+Vectors: R@5 0.117 → **0.818** (+70 pts vs Run 2 FTS). FTS on summary
+notes collapses to ~0 (465/470 empty) — summaries strip the lexical
+overlap FTS needs; vectors carry the run. Latency ~52 ms p50 (vector
+search + embed-query), still interactive.
+
 ## Reading these numbers (honest)
 
 - **FTS floor is real**: paper BM25 R@5 ≈ 51% is *oracle-tier* BM25 with
