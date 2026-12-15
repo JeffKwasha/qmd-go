@@ -122,6 +122,39 @@ NDCG 0.814 → 0.842. Latency p50 52 ms → 488 ms (reranker + slower
 embedder). Rerank gains are modest at full-S; most of the lift over
 Run 2 is vectors + the jina-v5 embedder.
 
+## Run 5 — 2026-12-15 · S tier · Q8 embed + batch + lexical trim
+
+| Field | Value |
+|---|---|
+| Branch / commit | `feat/agentic-memory` (batch embed + trim `193f1d0`) |
+| Dataset | `longmemeval_s_cleaned.json` @ `98d7416c…`, sha256 `d6f21ea9…` |
+| Arms | `memory` (≡ `memory-vec`); rerank on |
+| Embedding model | `jina-v5-small-text-matching-q8` (Q8_0 GGUF; Run 4 was Q6_K) |
+| Reranker | `jina-reranker-v1-tiny-en`, top-20 |
+| Ingestion | Summary notes; batched embedding (32/request) |
+| Query handling | Lexical trim (stopword removal) in hybrid path |
+| Scored / abstention excluded | 470 / 30 |
+| Budget violations | 0 |
+| Wall time | 63m08s (Run 4: 88m19s) |
+
+| Category | n | R@1 | R@5 | R@10 | NDCG@10 | p50 ms | p90 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| knowledge-update | 72 | 0.396 | 0.792 | 0.917 | 0.814 | 343 | 360 |
+| multi-session | 121 | 0.363 | 0.883 | 0.942 | 0.889 | 272 | 290 |
+| single-session-assistant | 56 | 0.875 | 0.964 | 0.982 | 0.935 | 373 | 391 |
+| single-session-preference | 30 | 0.533 | 0.733 | 0.833 | 0.673 | 283 | 301 |
+| single-session-user | 64 | 0.594 | 0.813 | 0.891 | 0.738 | 265 | 278 |
+| temporal-reasoning | 127 | 0.396 | 0.836 | 0.911 | 0.829 | 345 | 390 |
+| **OVERALL** | **470** | **0.480** | **0.847** | **0.921** | **0.832** | **285** | **374** |
+
+vs Run 4 (Q6_K, serial embed, no trim): R@5 0.854 → 0.847 (−0.7 pt,
+within noise); wall −28%; query p50 488 → 285 ms. Batch embedding
+bought speed, not accuracy; Q8 vs Q6_K is a wash on this benchmark.
+Lexical trim is neutral for vectors (FTS arm unchanged: summaries
+carry no lexical signal). Honest read: optimizations so far are
+latency wins; accuracy needs reranker/summarizer quality, not
+quantization.
+
 ## Reading these numbers (honest)
 
 - **FTS floor is real**: paper BM25 R@5 ≈ 51% is *oracle-tier* BM25 with
