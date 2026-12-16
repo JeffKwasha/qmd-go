@@ -1,8 +1,9 @@
 # Benchmarking qmd-go agentic memory
 
-How to reproduce the published numbers for the memory prototype — exactly,
+How to reproduce LongMemEval retrieval numbers for agentic memory — exactly,
 down to the dataset revision and the scoring rules — so anyone can verify
-them and so future changes can be compared honestly.
+them and so future changes can be compared honestly. For an overview of all
+benchmarks and what their numbers mean, see [benchmarks.md](benchmarks.md).
 
 **Results:** local gitignored log at `history/Benchmarked.md` (append-only; each
 run records its config). **Design:** [agentic-memory.md](agentic-memory.md).
@@ -89,7 +90,7 @@ embedding model + endpoint.
 
 ## 6. Running
 
-From the worktree root (branch `feat/agentic-memory`):
+From the repository root (on `main`):
 
 ```bash
 go build -tags fts5 -o /tmp/qmd-bench ./cmd/qmd

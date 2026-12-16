@@ -2,17 +2,16 @@
 
 An on-device search engine for everything you need to remember. Index your markdown notes, meeting transcripts, documentation, and knowledge bases. Search with keywords or natural language. Ideal for your agentic flows.
 
-QMD combines BM25 full-text search and vector semantic search, merged with reciprocal rank fusion. Embeddings come from an OpenAI-compatible API (including Ollama). All of it runs locally.
+QMD combines BM25 full-text search and vector semantic search, merged with reciprocal rank fusion. Files and the SQLite index stay local; embeddings come from an OpenAI-compatible API (local Ollama, or a remote endpoint you configure).
 
 **This project is a fork of [tobi/qmd](https://github.com/tobi/qmd)** (Go port).
 
 ## Quick Start
 
 ```sh
-# Install (requires Go 1.23+)
-go install -tags fts5 github.com/ba0f3/qmd-go
-# Or from repo:
-# git clone https://github.com/ba0f3/qmd-go && cd qmd-go && go build -tags fts5 -o qmd ./cmd/qmd
+# Build/install from source (requires Go 1.25+ and a C compiler for CGO)
+git clone https://github.com/JeffKwasha/qmd-go && cd qmd-go
+make install          # installs ~/.local/bin/qmd; or: make install PREFIX=/usr/local
 
 # Create collections for your notes, docs, and meeting transcripts
 qmd collection add ~/notes --name notes
@@ -30,7 +29,7 @@ qmd embed
 # Search across everything
 qmd search "project timeline"           # Fast keyword search
 qmd vsearch "how to deploy"             # Semantic search
-qmd query "quarterly planning process"  # Hybrid + reranking (best quality)
+qmd query "quarterly planning process"  # Hybrid + optional external rerank (QMD_RERANK_MODEL)
 
 # Get a specific document
 qmd get "meetings/2024-01-15.md"
@@ -173,7 +172,7 @@ Or configure MCP manually in `~/.claude/settings.json`:
 - **SQLite FTS5** – Full-text search (BM25)
 - **Embeddings** – Stored in SQLite; generated via an OpenAI-compatible embedding API (including Ollama)
 - **Hybrid search** – `query` combines BM25 and vector results using Reciprocal Rank Fusion (RRF)
-- **Chunking** – 800 tokens per chunk, 15% overlap (byte-budget chunks aligned to rune boundaries in Go)
+- **Chunking** – ~800-token equivalent (3200-byte default budget, 15% overlap), byte-budget chunks aligned to rune boundaries in Go
 - **Index** – `db_path` in `<index>.yml`, else `QMD_DB_DIR/<name>.sqlite`, else `INDEX_PATH`, else `~/.cache/qmd/<name>.sqlite`. A relative `db_path` is refused; it would be one database per working directory
 
 ```
@@ -187,9 +186,9 @@ Query ──┬──► BM25 (FTS5) ──► Ranked list
 
 ## Requirements
 
-- **Go** 1.23 or later (for building)
-- **SQLite** with FTS5 (e.g. `github.com/mattn/go-sqlite3` – enable via build tag `fts5`)
-- **Embeddings**: an OpenAI-compatible embedding endpoint (including [Ollama](https://ollama.ai))
+- **Go** 1.25 or later (matches `go.mod`; CI uses the same)
+- **C compiler and CGO enabled** for builds: SQLite FTS5 comes from `github.com/mattn/go-sqlite3` (enable with build tag `fts5`). Cross-compiling needs a C toolchain for the target platform.
+- **Embeddings**: an OpenAI-compatible embedding endpoint (local [Ollama](https://ollama.ai) or a remote endpoint via `OLLAMA_HOST` + optional `OPENAI_API_KEY`); qmd does not load local models.
 
 ### Build tags
 
@@ -204,31 +203,43 @@ Query ──┬──► BM25 (FTS5) ──► Ranked list
 **From source (recommended)**
 
 ```sh
-git clone https://github.com/ba0f3/qmd-go
+git clone https://github.com/JeffKwasha/qmd-go
 cd qmd-go
 make build
 make install
-# Installs to /usr/local/bin/qmd; ensure /usr/local/bin is in your PATH
+# Makefile default PREFIX is ~/.local, so this installs ~/.local/bin/qmd
+# Add ~/.local/bin to PATH if it is not already there.
 ```
 
-To install to a different prefix (e.g. your user directory):
+Install to another prefix (e.g. system-wide or another directory):
 
 ```sh
-make install PREFIX=$HOME/.local
-# Then add $HOME/.local/bin to your PATH
+make install PREFIX=/usr/local       # /usr/local/bin/qmd
+# or run ./install.sh, which builds with FTS5 and installs to DEST.
+# On this checkout ./install.sh defaults to /mnt/pool/tools/bin/qmd; override:
+DEST="$HOME/.local/bin/qmd" ./install.sh
 ```
+
+The installed command name is **`qmd`**, even though the project/repo is **`qmd-go`**.
+If you need both this fork and upstream `qmd` installed, rename or symlink the binary
+(no runtime dependency on its filename); `QMD_*` environment variables and config paths
+keep the `qmd` naming.
 
 **Using Go install**
 
 ```sh
-go install -tags fts5 github.com/ba0f3/qmd-go@latest
-# Binary is installed as qmd-go in $GOPATH/bin or $HOME/go/bin; add that to your PATH
+# From a checkout (installs as $GOBIN/qmd or $HOME/go/bin/qmd):
+go install -tags fts5 ./cmd/qmd
 ```
+
+Remote `go install` follows the module path in `go.mod`:
+`go install -tags fts5 github.com/ba0f3/qmd-go/cmd/qmd@latest` (the module path has not
+been renamed to the fork yet; a local checkout build is recommended).
 
 ### Development
 
 ```sh
-git clone https://github.com/ba0f3/qmd-go
+git clone https://github.com/JeffKwasha/qmd-go
 cd qmd-go
 make build
 ./qmd --help
@@ -237,7 +248,14 @@ go test -tags fts5 ./...
 
 # Build and install in one step (DEST overrides the target file or directory)
 ./install.sh
+
+# Smaller release-size binary (~15 MB vs ~22 MB default): strip debug/symbol tables
+go build -tags fts5 -ldflags "-s -w" -o qmd ./cmd/qmd
 ```
+
+The default `make build` binary is ~22 MB; removing local GGUF support did not shrink it
+because that backend was compiled only with `-tags gguf` and was never part of the default
+build. The remaining size is Go runtime + embedded SQLite/CGO + debug info.
 
 ### Quick sanity check
 
@@ -248,6 +266,24 @@ go test -tags fts5 ./...
 ./qmd embed    # requires an OpenAI-compatible embedding endpoint (e.g. Ollama)
 ./qmd vsearch "some query"
 ```
+
+## Benchmarks
+
+Measured, reproducible numbers and honest caveats are documented in
+[`docs/benchmarks.md`](docs/benchmarks.md). Highlights:
+
+- **Hermetic memory eval** (`go test -tags fts5 -run MemoryEval -v ./cmd/qmd/`):
+  9/9 rank 1, 0 budget violations, median 0.23 ms / p95 0.35 ms — a tiny FTS-only
+  smoke/regression test, not a quality claim.
+- **Streaming vector search** synthetic benchmarks (`BenchmarkSearchVectorsBrute`):
+  dense 10x runs at 1k/10k/100k docs take 2.26 ms / 23.0 ms / 447 ms per query with
+  ~0 retained heap (allocation churn still scales with scanned rows). Single-machine
+  timings only.
+- **LongMemEval retrieval** methodology is in [`docs/benchmarking.md`](docs/benchmarking.md);
+  historical result logs moved to the local gitignored `history/` folder. It measures
+  retrieval proxies (Recall@k/NDCG), not QA accuracy.
+- **Index size and memory use** are corpus-dependent; rough formulas and how to measure
+  them locally are in [`docs/benchmarks.md`](docs/benchmarks.md).
 
 ## Usage
 
@@ -324,7 +360,7 @@ qmd context rm qmd://notes/old
 |----------|--------------------------------------------------|
 | `search` | BM25 full-text search only                       |
 | `vsearch` | Vector semantic search only                    |
-| `query`  | Hybrid: BM25 + vector, RRF (no LLM reranker)     |
+| `query`  | Hybrid: BM25 + vector, RRF (optional external rerank via `QMD_RERANK_MODEL`) |
 
 ```sh
 # Full-text search (fast, keyword-based)
@@ -426,6 +462,8 @@ path. The server and the CLI use the same resolution.
 ## Embedding backend
 
 Embeddings use an OpenAI-compatible API (including Ollama). Default model: `nomic-embed-text`.
+Point `OLLAMA_HOST` at the API base URL (Ollama default `http://localhost:11434/v1`, or a
+remote provider's `/v1` URL) and set `OPENAI_API_KEY` if that endpoint requires auth.
 
 ```sh
 ollama pull nomic-embed-text
@@ -444,6 +482,8 @@ qmd embed
 | `OLLAMA_HOST` | `http://localhost:11434/v1` | Base URL for the embedding API |
 | `QMD_EMBED_MODEL` | `nomic-embed-text` | Seed for a new index; `embed_model` in the index file wins |
 | `OPENAI_API_KEY` | (empty) | API key for OpenAI-compatible endpoints that require auth |
+| `QMD_RERANK_MODEL` | (none) | Optional cross-encoder model for `query`; uses the `OLLAMA_HOST` server's `/rerank` endpoint, fails open to RRF order |
+| `QMD_RERANK_TOPN` | `20` | Top-N fused hits sent to the optional reranker |
 
 ## License
 
