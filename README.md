@@ -249,13 +249,15 @@ go test -tags fts5 ./...
 # Build and install in one step (DEST overrides the target file or directory)
 ./install.sh
 
-# Smaller release-size binary (~15 MB vs ~22 MB default): strip debug/symbol tables
-go build -tags fts5 -ldflags "-s -w" -o qmd ./cmd/qmd
+# Default build is stripped (~15 MB); optional unstripped build (~22 MB):
+make build-unstripped
 ```
 
-The default `make build` binary is ~22 MB; removing local GGUF support did not shrink it
-because that backend was compiled only with `-tags gguf` and was never part of the default
-build. The remaining size is Go runtime + embedded SQLite/CGO + debug info.
+`make build` passes `-ldflags "-s -w"`, which strips the symbol table and DWARF debug
+info. Use `make build-unstripped` when you need debugger/profiler symbols. Removing local
+GGUF support did not shrink the binary because that backend was compiled only with
+`-tags gguf` and was never part of the default build; the remaining size is Go runtime +
+embedded SQLite/CGO.
 
 ### Quick sanity check
 

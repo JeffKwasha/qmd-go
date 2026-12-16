@@ -123,16 +123,16 @@ embedding dimension, and tokenization. What is predictable:
 
 ### 5. Binary size
 
-`make build` produces an unstripped binary (~22 MB on linux/amd64 with the
-current Go toolchain and CGO SQLite). Removing the optional local GGUF backend
-did not change that size because GGUF code was behind the `gguf` build tag and
-was never compiled into the default binary; the remaining size is largely Go
-runtime, embedded SQLite/CGO, and debug/symbol info. Strip debug info for
-smaller release artifacts (~15 MB):
+`make build` defaults to a stripped binary (~15 MB on linux/amd64 with the
+current Go toolchain and CGO SQLite) via `-ldflags "-s -w"`. `make
+build-unstripped` keeps the symbol table and DWARF debug info (~22 MB) for
+debuggers/profilers. Removing the optional local GGUF backend did not change
+the size because GGUF code was behind the `gguf` build tag and was never
+compiled into the default binary; the remaining size is largely Go runtime +
+embedded SQLite/CGO (+ ~7 MB debug/symbol info when unstripped). Check with:
 
 ```sh
-go build -tags fts5 -ldflags "-s -w" -o qmd ./cmd/qmd
-ls -lh qmd
+make build && ls -lh qmd
 ```
 
 ## What benchmarks realistically provide
