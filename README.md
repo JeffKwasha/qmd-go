@@ -399,8 +399,14 @@ qmd multi-get "docs/*.md" --max-bytes 20480
 # Output multi-get as JSON for agent processing
 qmd multi-get "docs/*.md" --json
 
-# Clean up orphaned data
+# Remove orphaned data (no VACUUM unless --vacuum)
 qmd cleanup
+
+# Report read-only what cleanup would remove
+qmd cleanup --dry-run
+
+# Reclaim space with VACUUM (needs roughly 2x free space)
+qmd cleanup --vacuum
 ```
 
 ## Data Storage
