@@ -1,10 +1,9 @@
 package store
 
 import (
-	"fmt"
 	"math"
-	"regexp"
 	"strings"
+	"unicode"
 )
 
 type SearchResult struct {
@@ -18,19 +17,40 @@ type SearchResult struct {
 	CollectionName string
 }
 
-func SanitizeFTS5Term(term string) string {
-	reg := regexp.MustCompile(`[^a-zA-Z0-9']`)
-	return strings.ToLower(reg.ReplaceAllString(term, ""))
+// hasWordChar reports whether the term contains a letter or digit. Terms that
+// do not (bare punctuation, control bytes) are skipped: quoting them would make
+// the FTS5 AND query match nothing.
+func hasWordChar(s string) bool {
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return true
+		}
+	}
+	return false
 }
 
+// BuildFTS5Query quotes each whitespace term and passes it to FTS5 with a
+// trailing prefix-star. Quoting keeps punctuation meaningful ("foo-bar",
+// "1.2.3") instead of stripping it into a different token; FTS5 phrase matching
+// means "foo-bar" matches both the hyphenated and space-separated forms.
+// Embedded quotes are doubled per FTS5 string rules. CJK matches from the token
+// start via prefix, not infix. Control bytes and punctuation-only terms are
+// skipped.
 func BuildFTS5Query(query string) string {
-	terms := strings.Fields(query)
-	var validTerms []string
-	for _, t := range terms {
-		sanitized := SanitizeFTS5Term(t)
-		if len(sanitized) > 0 {
-			validTerms = append(validTerms, fmt.Sprintf(`"%s"*`, sanitized))
+	query = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
 		}
+		return r
+	}, query)
+	terms := strings.Fields(query)
+	validTerms := make([]string, 0, len(terms))
+	for _, t := range terms {
+		if !hasWordChar(t) {
+			continue
+		}
+		t = strings.ReplaceAll(t, `"`, `""`)
+		validTerms = append(validTerms, `"`+t+`"*`)
 	}
 	if len(validTerms) == 0 {
 		return ""
