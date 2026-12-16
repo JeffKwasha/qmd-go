@@ -20,7 +20,7 @@ func TestNewStore(t *testing.T) {
 	defer s.Close()
 
 	// Check if tables exist
-	tables := []string{"content", "documents", "llm_cache", "content_vectors", "documents_fts"}
+	tables := []string{"content", "documents", "content_vectors", "documents_fts"}
 	for _, table := range tables {
 		var name string
 		err := s.DB.QueryRow("SELECT name FROM sqlite_master WHERE name = ?", table).Scan(&name)

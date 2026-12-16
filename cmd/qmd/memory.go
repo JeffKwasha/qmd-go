@@ -7,11 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
-	"github.com/ba0f3/qmd-go/internal/config"
 	"github.com/ba0f3/qmd-go/internal/indexer"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
@@ -689,9 +687,3 @@ func registerMemoryTools(server *mcp.Server, sources []indexSource) {
 	})
 }
 
-// imported for symmetry with other command files; keeps the config import
-// anchored if the tool wiring above changes.
-var _ = config.CurrentIndexName
-
-// sort keeps deterministic ordering available for future tiebreaks.
-var _ = sort.Strings

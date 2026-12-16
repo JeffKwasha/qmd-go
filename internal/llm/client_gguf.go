@@ -67,6 +67,3 @@ func (c *ggufClient) EmbedBatch(texts []string) ([]*EmbeddingResult, error) {
 	return out, nil
 }
 
-func (c *ggufClient) Generate(prompt string) (string, error) {
-	return "", fmt.Errorf("Generate not implemented for GGUF embedding client")
-}
