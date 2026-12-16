@@ -123,11 +123,6 @@ func (s *Store) initSchema() error {
 		`CREATE INDEX IF NOT EXISTS idx_documents_collection ON documents(collection, active)`,
 		`CREATE INDEX IF NOT EXISTS idx_documents_hash ON documents(hash)`,
 		`CREATE INDEX IF NOT EXISTS idx_documents_path ON documents(path, active)`,
-		`CREATE TABLE IF NOT EXISTS llm_cache (
-			hash TEXT PRIMARY KEY,
-			result TEXT NOT NULL,
-			created_at TEXT NOT NULL
-		)`,
 		`CREATE TABLE IF NOT EXISTS content_vectors (
 			hash TEXT NOT NULL,
 			seq INTEGER NOT NULL DEFAULT 0,

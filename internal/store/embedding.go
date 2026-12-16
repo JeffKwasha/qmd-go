@@ -31,18 +31,6 @@ func (s *Store) GetHashesForEmbedding() ([]struct{ Hash, Body, Path string }, er
 	return out, rows.Err()
 }
 
-// GetHashesNeedingEmbeddingCount returns the number of unique content hashes that need embedding.
-func (s *Store) GetHashesNeedingEmbeddingCount() (int, error) {
-	var n int
-	err := s.DB.QueryRow(`
-		SELECT COUNT(DISTINCT d.hash)
-		FROM documents d
-		LEFT JOIN content_vectors v ON d.hash = v.hash AND v.seq = 0
-		WHERE d.active = 1 AND v.hash IS NULL
-	`).Scan(&n)
-	return n, err
-}
-
 // EnsureEmbeddingBlobTable creates the embedding_blobs table if it does not exist.
 // We use a BLOB table so Go can store/retrieve vectors without sqlite-vec.
 func (s *Store) EnsureEmbeddingBlobTable() error {

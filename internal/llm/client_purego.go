@@ -176,9 +176,6 @@ func (c *puregoClient) EmbedBatch(texts []string) ([]*EmbeddingResult, error) {
 	return out, nil
 }
 
-func (c *puregoClient) Generate(prompt string) (string, error) {
-	return "", fmt.Errorf("Generate not implemented for purego embedding client")
-}
 
 func (c *puregoClient) Close() error {
 	if c.modelPtr != nil {

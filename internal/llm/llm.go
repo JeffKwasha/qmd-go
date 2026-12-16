@@ -11,5 +11,4 @@ type LLM interface {
 	// Implementations without native batching fall back to sequential
 	// single Embed calls; order of results matches input order.
 	EmbedBatch(texts []string) ([]*EmbeddingResult, error)
-	Generate(prompt string) (string, error)
 }

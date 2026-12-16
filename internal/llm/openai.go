@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 )
 
@@ -93,83 +92,4 @@ func (c *OpenAIClient) EmbedBatch(texts []string) ([]*EmbeddingResult, error) {
 		out[i] = &EmbeddingResult{Embedding: res.Data[i].Embedding, Model: c.Model}
 	}
 	return out, nil
-}
-
-func (c *OpenAIClient) Generate(prompt string) (string, error) {
-	return c.generateChat("You are a helpful assistant.", prompt)
-}
-
-type chatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
-
-type chatRequest struct {
-	Model    string        `json:"model"`
-	Messages []chatMessage `json:"messages"`
-	Stream   bool          `json:"stream"`
-}
-
-type chatResponse struct {
-	Choices []struct {
-		Message struct {
-			Content string `json:"content"`
-		} `json:"message"`
-	} `json:"choices"`
-	Error *struct {
-		Message string `json:"message"`
-	} `json:"error"`
-}
-
-// generateChat posts to /chat/completions. Model defaults to
-// QMD_CHAT_MODEL (for query expansion); the OpenAI client is built
-// per-model via NewOpenAIClient in callers that need a chat model.
-func (c *OpenAIClient) generateChat(system, user string) (string, error) {
-	model := c.Model
-	if v := os.Getenv("QMD_CHAT_MODEL"); v != "" {
-		model = v
-	}
-	reqBody := chatRequest{
-		Model: model,
-		Messages: []chatMessage{
-			{Role: "system", Content: system},
-			{Role: "user", Content: user},
-		},
-	}
-	data, err := json.Marshal(reqBody)
-	if err != nil {
-		return "", err
-	}
-	req, err := http.NewRequest("POST", c.BaseURL+"/chat/completions", bytes.NewBuffer(data))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	}
-	client := &http.Client{Timeout: 120 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("chat API error HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	var out chatResponse
-	if err := json.Unmarshal(body, &out); err != nil {
-		return "", err
-	}
-	if out.Error != nil {
-		return "", fmt.Errorf("chat API error: %s", out.Error.Message)
-	}
-	if len(out.Choices) == 0 {
-		return "", fmt.Errorf("chat: no choices")
-	}
-	return out.Choices[0].Message.Content, nil
 }

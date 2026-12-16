@@ -423,7 +423,7 @@ qmd multi-get "docs/*.md" --max-bytes 20480
 # Output multi-get as JSON for agent processing
 qmd multi-get "docs/*.md" --json
 
-# Clean up cache and orphaned data
+# Clean up orphaned data
 qmd cleanup
 ```
 

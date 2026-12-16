@@ -9,7 +9,7 @@ import (
 
 var cleanupCmd = &cobra.Command{
 	Use:   "cleanup",
-	Short: "Remove cache and orphaned data, vacuum DB",
+	Short: "Remove orphaned data, vacuum DB",
 	Run: func(cmd *cobra.Command, args []string) {
 		initRoot()
 		requireIndex()
@@ -19,10 +19,6 @@ var cleanupCmd = &cobra.Command{
 			return
 		}
 		defer s.Close()
-
-		res, _ := s.DB.Exec(`DELETE FROM llm_cache`)
-		n, _ := res.RowsAffected()
-		fmt.Printf("Cleared %d cached LLM response(s)\n", n)
 
 		orphan, err := s.CleanupOrphanedContent()
 		if err != nil {
