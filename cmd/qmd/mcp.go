@@ -434,8 +434,7 @@ func statusTool(sources []indexSource) func(context.Context, *mcp.CallToolReques
 			if err != nil {
 				return toolError("Failed to get status: " + err.Error())
 			}
-			var needsEmbed int
-			_ = src.Store.DB.QueryRow(`SELECT COUNT(DISTINCT d.hash) FROM documents d LEFT JOIN content_vectors v ON d.hash = v.hash AND v.seq = 0 WHERE d.active = 1 AND v.hash IS NULL`).Scan(&needsEmbed)
+			needsEmbed, _ := src.Store.PendingEmbeddingCount()
 			hasVec := src.hasVectors()
 			label := "QMD Index Status:"
 			if fused(sources) {

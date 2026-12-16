@@ -26,3 +26,19 @@ func writeTestDoc(t *testing.T, st *store.Store, collection, docPath, title, has
 		t.Fatal(err)
 	}
 }
+
+// writeTestEmbeddings seeds all chunks for one hash through a Writer transaction.
+func writeTestEmbeddings(t *testing.T, st *store.Store, hash string, chunks []store.EmbeddedChunk, model string, embeddedAt time.Time) {
+	t.Helper()
+	w, err := st.BeginWriter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Rollback()
+	if err := w.ReplaceEmbeddings(hash, chunks, model, embeddedAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}

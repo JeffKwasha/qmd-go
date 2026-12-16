@@ -372,13 +372,9 @@ func TestLongMemEval(t *testing.T) {
 	t.Logf("scored=%d abstention_excluded=%d total=%d empty_fts=%d elapsed=%s", scored, abstention, len(questions), emptyQ, time.Since(startAll))
 }
 
-// embedAll embeds every chunk in the store, mirroring cmd/qmd/embed.go's
-// loop (same chunking, same formatted input). Used only by the optional
-// memory-vec arm; requires a reachable embedding endpoint.
-//
-// embedAll: batched embedding (one request per batch of chunks).
-// Serial writes to the store (concurrent InsertEmbedding on one *sql.DB
-// deadlocks); the HTTP round-trip amortizes over the batch.
+// embedAll embeds every pending chunk in the store using the production store
+// API (EmbeddingWorkPage/ContentByHash/ReplaceEmbeddings), batched by 32 texts.
+// Used only by the optional memory-vec arm; requires a reachable endpoint.
 func embedAll(st *store.Store, onProgress func(done, total int)) error {
 	if err := st.EnsureEmbeddingBlobTable(); err != nil {
 		return err
@@ -391,26 +387,48 @@ func embedAll(st *store.Store, onProgress func(done, total int)) error {
 	if err != nil {
 		return err
 	}
-	hashes, err := st.GetHashesForEmbedding()
-	if err != nil {
-		return err
+	type benchDoc struct {
+		hash      string
+		positions []int
+		texts     []string
+		results   []*llm.EmbeddingResult
 	}
-	type chunkJob struct {
-		hash, text string
-		seq, pos   int
-	}
-	var jobs []chunkJob
-	for _, h := range hashes {
-		title := extractTitle(h.Body)
-		if title == "" {
-			parts := strings.Split(h.Path, "/")
-			if len(parts) > 0 {
-				title = parts[len(parts)-1]
-			}
+	var docs []benchDoc
+	afterHash := ""
+	for {
+		page, err := st.EmbeddingWorkPage(afterHash, embedWorkPageSize)
+		if err != nil {
+			return err
 		}
-		for seq, ch := range store.ChunkDocument(h.Body, store.ChunkSizeChars, store.ChunkOverlapChars) {
-			jobs = append(jobs, chunkJob{hash: h.Hash, seq: seq, pos: ch.Pos,
-				text: formatDocForEmbedding(ch.Text, title)})
+		if len(page) == 0 {
+			break
+		}
+		afterHash = page[len(page)-1].Hash
+		for _, work := range page {
+			body, err := st.ContentByHash(work.Hash)
+			if err != nil {
+				return err
+			}
+			title := docTitleFor(body, work.Path)
+			chunks := store.ChunkDocument(body, store.ChunkSizeChars, store.ChunkOverlapChars)
+			d := benchDoc{
+				hash:      work.Hash,
+				positions: make([]int, len(chunks)),
+				texts:     make([]string, len(chunks)),
+				results:   make([]*llm.EmbeddingResult, len(chunks)),
+			}
+			for seq, ch := range chunks {
+				d.positions[seq] = ch.Pos
+				d.texts[seq] = formatDocForEmbedding(ch.Text, title)
+			}
+			docs = append(docs, d)
+		}
+	}
+	type job struct{ doc, seq int }
+	var jobs []job
+	for di, d := range docs {
+		for si := range d.texts {
+			jobs = append(jobs, job{doc: di, seq: si})
 		}
 	}
 	total := len(jobs)
@@ -422,7 +440,7 @@ func embedAll(st *store.Store, onProgress func(done, total int)) error {
 		}
 		texts := make([]string, 0, end-start)
 		for _, j := range jobs[start:end] {
-			texts = append(texts, j.text)
+			texts = append(texts, docs[j.doc].texts[j.seq])
 		}
 		var results []*llm.EmbeddingResult
 		var err error
@@ -440,12 +458,37 @@ func embedAll(st *store.Store, onProgress func(done, total int)) error {
 			return fmt.Errorf("embed batch %d-%d: %w", start, end, err)
 		}
 		for i, j := range jobs[start:end] {
-			if err := st.InsertEmbedding(j.hash, j.seq, j.pos, results[i].Embedding, model, time.Now()); err != nil {
-				return err
+			if i >= len(results) || results[i] == nil {
+				return fmt.Errorf("embed batch %d-%d: missing item %d", start, end, i)
 			}
+			docs[j.doc].results[j.seq] = results[i]
 		}
 		if onProgress != nil {
 			onProgress(end, total)
+		}
+	}
+	now := time.Now()
+	for start := 0; start < len(docs); start += embedGroupMaxDocs {
+		end := start + embedGroupMaxDocs
+		if end > len(docs) {
+			end = len(docs)
+		}
+		w, err := st.BeginWriter()
+		if err != nil {
+			return err
+		}
+		for _, d := range docs[start:end] {
+			items := make([]store.EmbeddedChunk, len(d.positions))
+			for i, pos := range d.positions {
+				items[i] = store.EmbeddedChunk{Pos: pos, Vec: d.results[i].Embedding}
+			}
+			if err := w.ReplaceEmbeddings(d.hash, items, model, now); err != nil {
+				w.Rollback()
+				return err
+			}
+		}
+		if err := w.Commit(); err != nil {
+			return err
 		}
 	}
 	return nil
