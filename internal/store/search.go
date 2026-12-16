@@ -1,9 +1,20 @@
 package store
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"unicode"
+)
+
+// FTS5 bm25() weights are ordered by column: filepath, title, body.
+// The TypeScript qmd weighted filepath 10 and title 1 on a two-column table;
+// this schema has three columns, so name all three explicitly (SQLite would
+// default the omitted body weight to 1.0).
+const (
+	bm25WeightFilepath = 10.0
+	bm25WeightTitle    = 1.0
+	bm25WeightBody     = 1.0
 )
 
 type SearchResult struct {
@@ -64,20 +75,20 @@ func (s *Store) SearchFTS(query string, limit int, collectionFilter string) ([]S
 		return []SearchResult{}, nil
 	}
 
-	sql := `
+	sql := fmt.Sprintf(`
 		SELECT
 			'qmd://' || d.collection || '/' || d.path as filepath,
 			d.collection || '/' || d.path as display_path,
 			d.title,
 			content.doc as body,
 			d.hash,
-			bm25(documents_fts, 10.0, 1.0) as bm25_score,
+			bm25(documents_fts, %.1f, %.1f, %.1f) as bm25_score,
 			d.collection
 		FROM documents_fts f
 		JOIN documents d ON d.id = f.rowid
 		JOIN content ON content.hash = d.hash
 		WHERE documents_fts MATCH ? AND d.active = 1
-	`
+	`, bm25WeightFilepath, bm25WeightTitle, bm25WeightBody)
 	args := []interface{}{ftsQuery}
 	if collectionFilter != "" {
 		sql += ` AND d.collection = ?`
