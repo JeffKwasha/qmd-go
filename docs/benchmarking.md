@@ -94,9 +94,9 @@ From the worktree root (branch `feat/agentic-memory`):
 ```bash
 go build -tags fts5 -o /tmp/qmd-bench ./cmd/qmd
 QMD_BENCH_DATA=~/wrk/benchmarks/longmemeval/longmemeval_oracle.json \
-  go test -tags fts5 -run LongMemEval -v ./test/ 2>&1 | tee oracle-run.txt
+  go test -tags fts5 -run LongMemEval -v ./cmd/qmd/ 2>&1 | tee oracle-run.txt
 QMD_BENCH_DATA=~/wrk/benchmarks/longmemeval/longmemeval_s_cleaned.json \
-  go test -tags fts5 -run LongMemEval -v ./test/ 2>&1 | tee s-run.txt
+  go test -tags fts5 -run LongMemEval -v ./cmd/qmd/ 2>&1 | tee s-run.txt
 ```
 
 Optional vector arm: start the embedding endpoint (e.g.

@@ -209,7 +209,7 @@ func writeMemoryNote(opts memoryWriteOpts) (string, string, error) {
 
 // indexMemoryDir (re)indexes the memory tree as the collection named after
 // its base directory. Kept deliberately simple: a full IndexFiles pass over
-// the tree; the indexer is content-hash aware, so unchanged files cost a stat.
+// the tree; unchanged files are read, hashed, and not rewritten.
 func indexMemoryDir(absDir string) error {
 	collName := filepath.Base(absDir)
 	s, err := openStore()
@@ -237,7 +237,8 @@ type memoryRecallOpts struct {
 	Query          string
 	Key            string // partition; empty = all keys (federated)
 	Kind           string
-	Status         string // default "active"
+	Status         string // defaults to "active"; "" with StatusSet = any
+	StatusSet      bool   // caller explicitly supplied a status filter
 	Since          string // YYYY-MM-DD, inclusive, on updated/created
 	Until          string
 	BudgetTokens   int
@@ -293,18 +294,27 @@ func dateInRange(ts, since, until string) bool {
 	return true
 }
 
-// memoryMatches filters a hit by parsed frontmatter. A hit with no memory
-// frontmatter is treated as a general document: it passes only when no
-// memory-specific filter (key/kind/status/date) is requested.
+// hasExplicitMemoryFilter reports whether the caller set any memory filter
+// (key/kind/status flag/since/until). Plain documents are included only when no
+// explicit filter is set; any explicit filter excludes them regardless of value.
+func hasExplicitMemoryFilter(opts memoryRecallOpts) bool {
+	return opts.Key != "" || opts.Kind != "" || opts.StatusSet || opts.Since != "" || opts.Until != ""
+}
+
+// memoryMatches filters a hit by parsed frontmatter. A plain document with no
+// memory frontmatter is included only when no explicit memory filter is set.
 func memoryMatches(opts memoryRecallOpts, m memoryMeta) bool {
 	hasMeta := m.Type == "memory"
+	if !hasMeta {
+		return !hasExplicitMemoryFilter(opts)
+	}
 	if opts.Key != "" && m.Key != opts.Key {
 		return false
 	}
 	if opts.Kind != "" && m.Kind != opts.Kind {
 		return false
 	}
-	if opts.Status != "" && hasMeta && m.Status != opts.Status {
+	if opts.Status != "" && m.Status != opts.Status {
 		return false
 	}
 	when := m.Updated
@@ -314,17 +324,13 @@ func memoryMatches(opts memoryRecallOpts, m memoryMeta) bool {
 	if (opts.Since != "" || opts.Until != "") && !dateInRange(when, opts.Since, opts.Until) {
 		return false
 	}
-	// No frontmatter + memory filters active → not a memory note, exclude.
-	if !hasMeta && (opts.Key != "" || opts.Kind != "" || opts.Status == "active") {
-		return false
-	}
 	return true
 }
 
 // runMemoryRecall searches all sources (hybrid), filters, then packs a
-// token-budgeted bundle: working.md first (when requested/found), then hits
-// in rank order. Newest-active preference is applied by deprioritising
-// superseded/older duplicates per key+kind via the status filter default.
+// token-budgeted bundle: the first eligible working note (when requested and
+// ranked) first, then hits in rank order. Superseded/older notes are excluded
+// by the default active status filter.
 func runMemoryRecall(sources []indexSource, opts memoryRecallOpts) (*memoryBundle, error) {
 	if opts.BudgetTokens <= 0 {
 		opts.BudgetTokens = 2000
@@ -332,39 +338,59 @@ func runMemoryRecall(sources []indexSource, opts memoryRecallOpts) (*memoryBundl
 	if opts.K <= 0 {
 		opts.K = 10
 	}
-	if opts.Status == "" {
+	if !opts.StatusSet && opts.Status == "" {
 		opts.Status = "active"
 	}
-	fetch := opts.K * 4
-	if fetch < 40 {
-		fetch = 40
+	// Fetch depth: default recall stays at the small hot-path fetch; an
+	// explicit filter may need to look past many unfiltered hits, so it uses a
+	// fixed 512 cap (still bounded per leg; ~2x after fusion per index).
+	var fetch int
+	if hasExplicitMemoryFilter(opts) {
+		fetch = 512
+	} else {
+		fetch = opts.K * 4
+		if fetch < 40 {
+			fetch = 40
+		}
+		if fetch > 512 {
+			fetch = 512
+		}
 	}
 	hits, err := runHybrid(sources, opts.Query, fetch, opts.Collection, 0)
 	if err != nil {
 		return nil, err
 	}
+	metas := make([]memoryMeta, len(hits))
+	for i := range hits {
+		metas[i] = parseMeta(hits[i].Body)
+	}
 
-	// Working memory: a kind=working note (prefer key-scoped), always first.
+	// Working memory: the best-ranked eligible kind=working note (filters apply
+	// inside selection so a superseded/out-of-range top working note does not
+	// suppress a lower-ranked eligible one). Surfacing is ranked-conditional;
+	// a working note is not fetched directly when the query misses it.
 	var working *fusedHit
+	var workingMeta memoryMeta
 	if opts.IncludeWorking {
 		for i := range hits {
-			m := parseMeta(hits[i].Body)
-			if m.Kind == "working" && (opts.Key == "" || m.Key == opts.Key) {
-				h := hits[i]
-				working = &h
-				break
+			if metas[i].Kind != "working" {
+				continue
 			}
+			if !memoryMatches(opts, metas[i]) {
+				continue
+			}
+			h := hits[i]
+			working = &h
+			workingMeta = metas[i]
+			break
 		}
 	}
-	// Also surface a working note whose body matches the default working
-	// filename even if the query did not rank it: search for it directly.
 	used := 0
 	bundle := &memoryBundle{Query: opts.Query, BudgetTokens: opts.BudgetTokens}
 
 	// Pack helper: adds a hit if it fits; truncates to remaining budget only
 	// for the very first overflow (flagged), else records as omitted.
-	tryPack := func(h fusedHit, tier string) {
-		m := parseMeta(h.Body)
+	tryPack := func(h fusedHit, m memoryMeta, tier string) {
 		cost := estimateTokens(h.Body)
 		item := packedItem{
 			Index: h.Index, Docid: docid(h.Hash), File: h.DisplayPath,
@@ -402,31 +428,31 @@ func runMemoryRecall(sources []indexSource, opts memoryRecallOpts) (*memoryBundl
 	}
 
 	if working != nil {
-		tryPack(*working, "working")
+		tryPack(*working, workingMeta, "working")
 	}
 	seen := map[string]bool{}
 	if working != nil {
 		seen[working.Filepath] = true
 	}
 	count := 0
-	for _, h := range hits {
+	for i, h := range hits {
 		if seen[h.Filepath] {
 			continue
 		}
-		if !memoryMatches(opts, parseMeta(h.Body)) {
+		if !memoryMatches(opts, metas[i]) {
 			continue
 		}
 		seen[h.Filepath] = true
 		count++
-		tryPack(h, "hit")
+		tryPack(h, metas[i], "hit")
 		if count >= opts.K {
 			break
 		}
 	}
-	// Newest-first tiebreak within equal scores is handled by hybrid rank;
-	// left as-is for the prototype (Phase 1 only adds filters + supersession).
 	bundle.TokensUsed = used
-	if len(bundle.Items) == 0 {
+	if len(hits) >= fetch && len(bundle.Items) < opts.K {
+		bundle.Note = "Recall hit the fetch cap before filling K; results may be incomplete (narrow filters or check index freshness)."
+	} else if len(bundle.Items) == 0 {
 		bundle.Note = "No memory notes matched. Run 'qmd memory add' or widen filters."
 	}
 	return bundle, nil
@@ -516,6 +542,7 @@ reports tokens_used and any omitted candidates so the caller can fetch more.`,
 		key, _ := cmd.Flags().GetString("key")
 		kind, _ := cmd.Flags().GetString("kind")
 		status, _ := cmd.Flags().GetString("status")
+		statusSet := cmd.Flags().Changed("status")
 		since, _ := cmd.Flags().GetString("since")
 		until, _ := cmd.Flags().GetString("until")
 		collection, _ := cmd.Flags().GetString("collection")
@@ -530,7 +557,7 @@ reports tokens_used and any omitted candidates so the caller can fetch more.`,
 		defer closeSources(sources)
 
 		bundle, err := runMemoryRecall(sources, memoryRecallOpts{
-			Query: query, Key: key, Kind: kind, Status: status,
+			Query: query, Key: key, Kind: kind, Status: status, StatusSet: statusSet,
 			Since: since, Until: until, BudgetTokens: budget, K: k,
 			IncludeWorking: !noWorking, Collection: collection,
 		})
@@ -610,10 +637,24 @@ type memoryRecallArgs struct {
 	Limit     int    `json:"limit,omitempty" jsonschema:"Max notes to pack (default 10)"`
 	Key       string `json:"key,omitempty" jsonschema:"Restrict to one partition key"`
 	Kind      string `json:"kind,omitempty" jsonschema:"Restrict to a kind"`
-	Status    string `json:"status,omitempty" jsonschema:"Filter by status (default active)"`
+	Status    *string `json:"status,omitempty" jsonschema:"Filter by status (absent defaults to active; empty string = any; explicit active also excludes plain documents)"`
 	Since     string `json:"since,omitempty" jsonschema:"Earliest updated YYYY-MM-DD"`
 	Until     string `json:"until,omitempty" jsonschema:"Latest updated YYYY-MM-DD"`
 	NoWorking bool   `json:"noWorking,omitempty" jsonschema:"Do not auto-include working memory"`
+}
+
+func memoryRecallOptsFromMCP(args memoryRecallArgs) memoryRecallOpts {
+	status := ""
+	statusSet := args.Status != nil
+	if args.Status != nil {
+		status = *args.Status
+	}
+	return memoryRecallOpts{
+		Query: args.Query, Key: args.Key, Kind: args.Kind,
+		Status: status, StatusSet: statusSet,
+		Since: args.Since, Until: args.Until, BudgetTokens: args.Budget,
+		K: args.Limit, IncludeWorking: !args.NoWorking,
+	}
 }
 
 // registerMemoryTools adds memory_store and memory_recall to the server.
@@ -651,11 +692,7 @@ func registerMemoryTools(server *mcp.Server, sources []indexSource) {
 		Name:        "memory_recall",
 		Description: "Load a token-budgeted memory bundle on demand: working memory first, then hybrid hits filtered by key/kind/status/dates. Never exceeds the token budget.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args memoryRecallArgs) (*mcp.CallToolResult, any, error) {
-		bundle, err := runMemoryRecall(sources, memoryRecallOpts{
-			Query: args.Query, Key: args.Key, Kind: args.Kind, Status: args.Status,
-			Since: args.Since, Until: args.Until, BudgetTokens: args.Budget,
-			K: args.Limit, IncludeWorking: !args.NoWorking,
-		})
+		bundle, err := runMemoryRecall(sources, memoryRecallOptsFromMCP(args))
 		if err != nil {
 			return toolError("memory_recall failed: " + err.Error())
 		}
