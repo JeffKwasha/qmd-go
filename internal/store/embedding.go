@@ -1,8 +1,11 @@
 package store
 
 import (
+	"container/heap"
+	"database/sql"
 	"encoding/binary"
 	"math"
+	"sort"
 	"time"
 )
 
@@ -135,20 +138,6 @@ func float32SliceToBlob(f []float32) []byte {
 	return b
 }
 
-// BlobToFloat32Slice decodes a BLOB back to float32 slice (for vsearch).
-func BlobToFloat32Slice(b []byte) []float32 {
-	n := len(b) / 4
-	out := make([]float32, n)
-	for i := 0; i < n; i++ {
-		out[i] = float32frombits(binary.LittleEndian.Uint32(b[i*4:]))
-	}
-	return out
-}
-
-func float32frombits(x uint32) float32 {
-	return math.Float32frombits(x)
-}
-
 const clearEmbeddingBatch = 500
 
 // checkpointPassive asks SQLite to checkpoint frames without blocking on
@@ -268,105 +257,176 @@ type VecSearchResult struct {
 	Pos int
 }
 
-// SearchVectorsBrute does brute-force cosine similarity search over embedding_blobs.
-// queryEmbedding must be the same dimension as stored embeddings. Returns results sorted by score descending.
+// afterVectorScan is a test hook invoked after the streaming SELECT closes and
+// before winners are hydrated.
+var afterVectorScan func()
+
+// vectorWinner is one document's best-scoring chunk from the streaming scan.
+type vectorWinner struct {
+	id    int64
+	hash  string
+	pos   int
+	score float64
+}
+
+func winnerWorse(a, b vectorWinner) bool {
+	if a.score != b.score {
+		return a.score < b.score
+	}
+	if a.id != b.id {
+		return a.id > b.id
+	}
+	return a.pos > b.pos
+}
+
+func winnerBetter(a, b vectorWinner) bool { return winnerWorse(b, a) }
+
+type winnerHeap []vectorWinner
+
+func (h winnerHeap) Len() int           { return len(h) }
+func (h winnerHeap) Less(i, j int) bool { return winnerWorse(h[i], h[j]) }
+func (h winnerHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *winnerHeap) Push(x any)        { *h = append(*h, x.(vectorWinner)) }
+func (h *winnerHeap) Pop() any {
+	old := *h
+	n := len(old)
+	w := old[n-1]
+	*h = old[:n-1]
+	return w
+}
+
+// cosineBlob scores a stored float32 blob against query without allocating a
+// slice for the stored vector. A length mismatch returns ok=false.
+func cosineBlob(query []float32, queryNorm float64, blob []byte) (float64, bool) {
+	if len(query) == 0 || len(blob) != 4*len(query) {
+		return 0, false
+	}
+	var dot, normB float64
+	for i := range query {
+		v := math.Float32frombits(binary.LittleEndian.Uint32(blob[i*4:]))
+		q := query[i]
+		dot += float64(q) * float64(v)
+		normB += float64(v) * float64(v)
+	}
+	if queryNorm == 0 || normB == 0 {
+		return 0, true
+	}
+	return dot / (queryNorm * math.Sqrt(normB)), true
+}
+
+// SearchVectorsBrute streams chunks in documents-first order, collapsing to the
+// best chunk per active document (equal scores prefer smaller pos) and returns
+// up to limit DOCUMENTS sorted by score desc, document id asc, pos asc. Winner
+// rows are hydrated by (id, hash, active=1), so a concurrent update or delete
+// skips the stale winner instead of returning mismatched content.
 func (s *Store) SearchVectorsBrute(queryEmbedding []float32, limit int, collection string) ([]VecSearchResult, error) {
-	// The collection filter belongs in the query: the caller's limit must count
-	// rows of that collection, not rows that survive afterwards.
+	if limit <= 0 {
+		return []VecSearchResult{}, nil
+	}
+	queryNorm := 0.0
+	for _, v := range queryEmbedding {
+		queryNorm += float64(v) * float64(v)
+	}
+	queryNorm = math.Sqrt(queryNorm)
+
 	query := `
-		SELECT eb.hash_seq, eb.embedding,
-			'qmd://' || d.collection || '/' || d.path AS filepath,
-			d.collection || '/' || d.path AS display_path,
-			d.title, content.doc AS body, d.hash, cv.pos
-		FROM embedding_blobs eb
-		JOIN content_vectors cv ON cv.hash || '_' || cv.seq = eb.hash_seq
-		JOIN documents d ON d.hash = cv.hash AND d.active = 1
-		JOIN content ON content.hash = d.hash`
+		SELECT d.id, d.hash, cv.seq, cv.pos, eb.embedding
+		FROM documents d
+		CROSS JOIN content_vectors cv ON cv.hash = d.hash
+		CROSS JOIN embedding_blobs eb ON eb.hash_seq = cv.hash || '_' || cv.seq
+		WHERE d.active = 1`
 	var args []any
 	if collection != "" {
-		query += ` WHERE d.collection = ?`
+		query += ` AND d.id IN (SELECT id FROM documents WHERE collection = ?)`
 		args = append(args, collection)
 	}
+	query += ` ORDER BY d.id, cv.seq`
+
 	rows, err := s.DB.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
-	type row struct {
-		HashSeq     string
-		Embedding   []byte
-		Filepath    string
-		DisplayPath string
-		Title       string
-		Body        string
-		Hash        string
-		Pos         int
+	h := make(winnerHeap, 0, limit)
+	pushWinner := func(w vectorWinner) {
+		if len(h) < limit {
+			heap.Push(&h, w)
+			return
+		}
+		if winnerBetter(w, h[0]) {
+			h[0] = w
+			heap.Fix(&h, 0)
+		}
 	}
-	var rowsList []row
+
+	var currentID int64 = -1
+	var best vectorWinner
+	hasBest := false
+	flushDoc := func() {
+		if hasBest {
+			pushWinner(best)
+			hasBest = false
+		}
+	}
 	for rows.Next() {
-		var r row
-		if err := rows.Scan(&r.HashSeq, &r.Embedding, &r.Filepath, &r.DisplayPath, &r.Title, &r.Body, &r.Hash, &r.Pos); err != nil {
+		var id int64
+		var hash string
+		var seq, pos int
+		var blob sql.RawBytes
+		if err := rows.Scan(&id, &hash, &seq, &pos, &blob); err != nil {
+			rows.Close()
 			return nil, err
 		}
-		rowsList = append(rowsList, r)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	// Cosine similarity with each, then sort and limit
-	type scored struct {
-		r     row
-		score float64
-	}
-	scores := make([]scored, 0, len(rowsList))
-	for _, r := range rowsList {
-		vec := BlobToFloat32Slice(r.Embedding)
-		sim := cosineSimilarity(queryEmbedding, vec)
-		scores = append(scores, scored{r: r, score: sim})
-	}
-	// Sort descending by score
-	for i := 0; i < len(scores); i++ {
-		for j := i + 1; j < len(scores); j++ {
-			if scores[j].score > scores[i].score {
-				scores[i], scores[j] = scores[j], scores[i]
-			}
+		score, ok := cosineBlob(queryEmbedding, queryNorm, blob)
+		if !ok {
+			continue
+		}
+		if id != currentID {
+			flushDoc()
+			currentID = id
+			hasBest = false
+		}
+		if !hasBest || score > best.score || (score == best.score && pos < best.pos) {
+			best = vectorWinner{id: id, hash: hash, pos: pos, score: score}
+			hasBest = true
 		}
 	}
-	if limit <= 0 || limit > len(scores) {
-		limit = len(scores)
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
 	}
-	out := make([]VecSearchResult, 0, limit)
-	for i := 0; i < limit && i < len(scores); i++ {
-		s := scores[i]
-		out = append(out, VecSearchResult{
-			Filepath:    s.r.Filepath,
-			DisplayPath: s.r.DisplayPath,
-			Title:       s.r.Title,
-			Body:        s.r.Body,
-			Score:       s.score,
-			Hash:        s.r.Hash,
-			Pos:         s.r.Pos,
-		})
+	rows.Close()
+	flushDoc()
+
+	if afterVectorScan != nil {
+		afterVectorScan()
+	}
+
+	winners := []vectorWinner(h)
+	sort.Slice(winners, func(i, j int) bool { return winnerBetter(winners[i], winners[j]) })
+	out := make([]VecSearchResult, 0, len(winners))
+	for _, w := range winners {
+		var r VecSearchResult
+		err := s.DB.QueryRow(`
+			SELECT
+				'qmd://' || d.collection || '/' || d.path,
+				d.collection || '/' || d.path,
+				d.title, content.doc, d.hash
+			FROM documents d
+			JOIN content ON content.hash = d.hash
+			WHERE d.id = ? AND d.hash = ? AND d.active = 1
+		`, w.id, w.hash).Scan(&r.Filepath, &r.DisplayPath, &r.Title, &r.Body, &r.Hash)
+		if err == sql.ErrNoRows {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		r.Score = w.score
+		r.Pos = w.pos
+		out = append(out, r)
 	}
 	return out, nil
-}
-
-func cosineSimilarity(a, b []float32) float64 {
-	if len(a) != len(b) || len(a) == 0 {
-		return 0
-	}
-	var dot, normA, normB float64
-	for i := range a {
-		dot += float64(a[i]) * float64(b[i])
-		normA += float64(a[i]) * float64(a[i])
-		normB += float64(b[i]) * float64(b[i])
-	}
-	if normA == 0 || normB == 0 {
-		return 0
-	}
-	return dot / (math.Sqrt(normA) * math.Sqrt(normB))
 }
 
 // EmbeddingModels lists the distinct models recorded for stored vectors, sorted.

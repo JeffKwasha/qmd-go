@@ -69,7 +69,7 @@ QMD exposes an MCP (Model Context Protocol) server for integration with Claude, 
 
 **Tools exposed:**
 - `search` – Fast BM25 keyword search (supports collection filter)
-- `vsearch` – Semantic vector search (supports collection filter)
+- `vsearch` – Semantic vector search (supports collection filter); `-n N` returns up to N documents, ranked by each document's best chunk
 - `query` – Hybrid search (BM25 + vector, RRF)
 - `get` – Retrieve document by path or docid
 - `multi_get` – Retrieve multiple documents by glob or list

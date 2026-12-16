@@ -22,6 +22,10 @@ var queryCmd = &cobra.Command{
 		full, _ := cmd.Flags().GetBool("full")
 		lineNumbers, _ := cmd.Flags().GetBool("line-numbers")
 		format := getFormatFlag(cmd)
+		if limit <= 0 {
+			fmt.Println("No results found.")
+			return
+		}
 
 		sources, err := resolveSources()
 		if err != nil {
