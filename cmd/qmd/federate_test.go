@@ -263,9 +263,7 @@ func TestVSearchRefusesStaleModel(t *testing.T) {
 	if err := st.EnsureEmbeddingBlobTable(); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.InsertEmbedding("h", 0, 0, []float32{1, 0}, "old-model", time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	writeTestEmbeddings(t, st, "h", []store.EmbeddedChunk{{Pos: 0, Vec: []float32{1, 0}}}, "old-model", time.Now())
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -370,12 +368,10 @@ func vectorIndex(t *testing.T, dir, name string, docs []struct {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	for i, d := range docs {
+	for _, d := range docs {
 		hash := store.HashContent(d.path)
 		writeTestDoc(t, st, d.collection, d.path, d.path, hash, "body "+d.path, now, now)
-		if err := st.InsertEmbedding(hash, i, 0, d.vec, "model", now); err != nil {
-			t.Fatal(err)
-		}
+		writeTestEmbeddings(t, st, hash, []store.EmbeddedChunk{{Pos: 0, Vec: d.vec}}, "model", now)
 	}
 	cfg, err := config.LoadConfigFor(name)
 	if err != nil {
@@ -605,14 +601,10 @@ func TestRunVectorsAnchorsCenteredSnippets(t *testing.T) {
 	now := time.Now()
 	hash := store.HashContent("doc")
 	writeTestDoc(t, st, "c", "doc.md", "doc", hash, body, now, now)
-	for _, step := range []func() error{
-		func() error { return st.EnsureEmbeddingBlobTable() },
-		func() error { return st.InsertEmbedding(hash, 0, pos, []float32{1, 0}, "model", now) },
-	} {
-		if err := step(); err != nil {
-			t.Fatal(err)
-		}
+	if err := st.EnsureEmbeddingBlobTable(); err != nil {
+		t.Fatal(err)
 	}
+	writeTestEmbeddings(t, st, hash, []store.EmbeddedChunk{{Pos: pos, Vec: []float32{1, 0}}}, "model", now)
 
 	sources, err := openSources([]string{"v"})
 	if err != nil {

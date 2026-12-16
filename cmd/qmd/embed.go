@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,18 @@ import (
 	"github.com/ba0f3/qmd-go/internal/store"
 	"github.com/spf13/cobra"
 )
+
+const (
+	embedTextBatchSize  = 32
+	embedGroupMaxDocs   = 16
+	embedGroupMaxBytes  = 8 << 20
+	embedWorkPageSize   = 50
+	embedDefaultTimeout = 120000
+)
+
+// embedTruncateTimeout is a variable so tests can shorten the pinned
+// busy_timeout wait; production uses 5s.
+var embedTruncateTimeout = 5000
 
 func formatDocForEmbedding(text, title string) string {
 	if title == "" {
@@ -35,6 +48,17 @@ func extractTitle(body string) string {
 	return ""
 }
 
+func docTitleFor(body, path string) string {
+	title := extractTitle(body)
+	if title == "" {
+		parts := strings.Split(path, "/")
+		if len(parts) > 0 {
+			title = parts[len(parts)-1]
+		}
+	}
+	return title
+}
+
 var embedCmd = &cobra.Command{
 	Use:           "embed",
 	Short:         "Generate vector embeddings, in every index unless --index names one",
@@ -56,6 +80,191 @@ var embedCmd = &cobra.Command{
 		}
 		return errors.Join(errs...)
 	},
+}
+
+// checkpointTruncateTolerant checkpoints with TRUNCATE on a pinned connection
+// using a short busy timeout, then restores the DSN timeout. A busy result is
+// tolerated; a later writer autocheckpoint or close checkpoints again.
+func checkpointTruncateTolerant(s *store.Store) error {
+	ctx := context.Background()
+	conn, err := s.DB.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf(`PRAGMA busy_timeout = %d`, embedTruncateTimeout)); err != nil {
+		return err
+	}
+	defer func() {
+		_, _ = conn.ExecContext(ctx, fmt.Sprintf(`PRAGMA busy_timeout = %d`, embedDefaultTimeout))
+	}()
+	var busy, logFrames, checkpointed int
+	if err := conn.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logFrames, &checkpointed); err != nil {
+		return err
+	}
+	return nil
+}
+
+type embedDoc struct {
+	work       store.EmbeddingWork
+	positions  []int
+	results    []*llm.EmbeddingResult
+	unresolved int
+	appended   bool
+	failed     bool
+	completed  bool
+}
+
+type embedItemRef struct {
+	doc *embedDoc
+	seq int
+}
+
+type embedPendingDoc struct {
+	hash  string
+	items []store.EmbeddedChunk
+}
+
+type embedRun struct {
+	s      *store.Store
+	client llm.LLM
+	model  string
+	now    time.Time
+
+	totalDocs int
+	doneDocs  int
+
+	embeddedChunks int
+	committedDocs  int
+	failedDocs     int
+
+	batchTexts []string
+	batchRefs  []embedItemRef
+
+	pendingGroup []embedPendingDoc
+	groupBytes   int
+}
+
+func (r *embedRun) flushBatch() error {
+	if len(r.batchTexts) == 0 {
+		return nil
+	}
+	results, err := r.client.EmbedBatch(r.batchTexts)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "\nembed batch error: %v\n", err)
+	}
+	touched := make([]*embedDoc, 0)
+	seen := make(map[*embedDoc]bool)
+	for i, ref := range r.batchRefs {
+		d := ref.doc
+		if !seen[d] {
+			seen[d] = true
+			touched = append(touched, d)
+		}
+		var res *llm.EmbeddingResult
+		if i < len(results) {
+			res = results[i]
+		}
+		if res == nil {
+			d.failed = true
+		} else if d.results[ref.seq] == nil {
+			d.results[ref.seq] = res
+		}
+		d.unresolved--
+	}
+	r.batchTexts = r.batchTexts[:0]
+	r.batchRefs = r.batchRefs[:0]
+	for _, d := range touched {
+		if err := r.completeIfReady(d); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *embedRun) completeIfReady(d *embedDoc) error {
+	if d.completed || !d.appended || d.unresolved > 0 {
+		return nil
+	}
+	d.completed = true
+	r.doneDocs++
+	if d.failed {
+		r.failedDocs++
+	} else {
+		items := make([]store.EmbeddedChunk, len(d.positions))
+		bytes := 0
+		for i, pos := range d.positions {
+			res := d.results[i]
+			if res == nil {
+				d.failed = true
+				break
+			}
+			items[i] = store.EmbeddedChunk{Pos: pos, Vec: res.Embedding}
+			bytes += len(res.Embedding) * 4
+		}
+		if d.failed {
+			r.failedDocs++
+		} else {
+			r.pendingGroup = append(r.pendingGroup, embedPendingDoc{hash: d.work.Hash, items: items})
+			r.groupBytes += bytes
+			if len(r.pendingGroup) >= embedGroupMaxDocs || r.groupBytes >= embedGroupMaxBytes {
+				if err := r.flushGroup(); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	fmt.Fprintf(os.Stderr, "\rEmbedded %d/%d documents (%d chunks)...", r.doneDocs, r.totalDocs, r.embeddedChunks)
+	return nil
+}
+
+func (r *embedRun) flushGroup() error {
+	if len(r.pendingGroup) == 0 {
+		return nil
+	}
+	w, err := r.s.BeginWriter()
+	if err != nil {
+		return err
+	}
+	defer w.Rollback()
+	for _, pd := range r.pendingGroup {
+		if err := w.ReplaceEmbeddings(pd.hash, pd.items, r.model, r.now); err != nil {
+			return err
+		}
+	}
+	if err := w.Commit(); err != nil {
+		return err
+	}
+	for _, pd := range r.pendingGroup {
+		r.embeddedChunks += len(pd.items)
+		r.committedDocs++
+	}
+	r.pendingGroup = r.pendingGroup[:0]
+	r.groupBytes = 0
+	return nil
+}
+
+func (r *embedRun) processDoc(work store.EmbeddingWork, body string) error {
+	title := docTitleFor(body, work.Path)
+	chunks := store.ChunkDocument(body, store.ChunkSizeChars, store.ChunkOverlapChars)
+	d := &embedDoc{
+		work:       work,
+		positions:  make([]int, len(chunks)),
+		results:    make([]*llm.EmbeddingResult, len(chunks)),
+		unresolved: len(chunks),
+	}
+	for seq, ch := range chunks {
+		d.positions[seq] = ch.Pos
+		r.batchTexts = append(r.batchTexts, formatDocForEmbedding(ch.Text, title))
+		r.batchRefs = append(r.batchRefs, embedItemRef{doc: d, seq: seq})
+		if len(r.batchTexts) >= embedTextBatchSize {
+			if err := r.flushBatch(); err != nil {
+				return err
+			}
+		}
+	}
+	d.appended = true
+	return r.completeIfReady(d)
 }
 
 func embedIndex(name string, force bool, modelOverride string) error {
@@ -101,7 +310,7 @@ func embedIndex(name string, force bool, modelOverride string) error {
 		return nil
 	}
 
-	hashes, err := s.GetHashesForEmbedding()
+	pending, err := s.PendingEmbeddingCount()
 	if err != nil {
 		return err
 	}
@@ -110,25 +319,39 @@ func embedIndex(name string, force bool, modelOverride string) error {
 		return err
 	}
 
+	var client llm.LLM
 	if force {
 		// A forced run destroys what is there, so ask the backend for one vector
 		// before clearing: a typo'd model or a dead service leaves the index
 		// intact. With nothing indexed and no vectors, there is nothing to
 		// protect or clear.
-		if len(hashes) == 0 && len(stored) == 0 {
+		if pending == 0 && len(stored) == 0 {
 			fmt.Printf("Index %q: nothing to embed\n", name)
 			return recordModel()
 		}
-		client, err := llm.NewEmbedClient(model)
+		c, err := llm.NewEmbedClient(model)
 		if err != nil {
 			return err
 		}
-		if _, err := client.Embed("qmd embed probe"); err != nil {
+		if _, err := c.Embed("qmd embed probe"); err != nil {
 			return fmt.Errorf("backend did not answer, so the existing vectors were kept: %w", err)
 		}
+		client = c
 		fmt.Printf("Index %q: clearing all vectors\n", name)
 		if err := s.ClearAllEmbeddings(); err != nil {
 			return err
+		}
+		if err := checkpointTruncateTolerant(s); err != nil {
+			return err
+		}
+		// Page from the empty hash after clearing; never reuse a pre-clear list.
+		pending, err = s.PendingEmbeddingCount()
+		if err != nil {
+			return err
+		}
+		if pending == 0 {
+			fmt.Printf("Index %q: nothing to embed\n", name)
+			return recordModel()
 		}
 	} else {
 		for _, m := range stored {
@@ -136,64 +359,73 @@ func embedIndex(name string, force bool, modelOverride string) error {
 				return fmt.Errorf("holds embeddings from model %q while %s gives %q; run qmd embed --force to rebuild", m, source, model)
 			}
 		}
-	}
-
-	if len(hashes) == 0 {
-		fmt.Printf("Index %q: nothing to embed\n", name)
-		return recordModel()
-	}
-
-	client, err := llm.NewEmbedClient(model)
-	if err != nil {
-		return err
+		if pending == 0 {
+			fmt.Printf("Index %q: nothing to embed\n", name)
+			return recordModel()
+		}
+		c, err := llm.NewEmbedClient(model)
+		if err != nil {
+			return err
+		}
+		client = c
 	}
 	backend := os.Getenv("OLLAMA_HOST")
 	if backend == "" {
 		backend = "http://localhost:11434/v1 (default)"
 	}
+	fmt.Printf("Index %q: embedding %d documents, model: %s, backend: %s\n",
+		name, pending, model, backend)
 
-	var totalChunks int
-	for _, h := range hashes {
-		totalChunks += len(store.ChunkDocument(h.Body, store.ChunkSizeChars, store.ChunkOverlapChars))
+	r := &embedRun{
+		s:         s,
+		client:    client,
+		model:     model,
+		now:       time.Now(),
+		totalDocs: pending,
 	}
-	fmt.Printf("Index %q: embedding %d documents (%d chunks), model: %s, backend: %s\n",
-		name, len(hashes), totalChunks, model, backend)
-
-	embedded := 0
-	failures := 0
-	now := time.Now()
-
-	for i, h := range hashes {
-		docTitle := extractTitle(h.Body)
-		if docTitle == "" {
-			parts := strings.Split(h.Path, "/")
-			if len(parts) > 0 {
-				docTitle = parts[len(parts)-1]
-			}
+	afterHash := ""
+	for {
+		page, err := s.EmbeddingWorkPage(afterHash, embedWorkPageSize)
+		if err != nil {
+			return err
 		}
-		for seq, ch := range store.ChunkDocument(h.Body, store.ChunkSizeChars, store.ChunkOverlapChars) {
-			formatted := formatDocForEmbedding(ch.Text, docTitle)
-			result, err := client.Embed(formatted)
+		if len(page) == 0 {
+			break
+		}
+		afterHash = page[len(page)-1].Hash
+		for _, work := range page {
+			body, err := s.ContentByHash(work.Hash)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "Error embedding %s chunk %d: %v\n", h.Path, seq, err)
-				failures++
+				fmt.Fprintf(os.Stderr, "\nError reading content for %s: %v\n", work.Path, err)
+				r.doneDocs++
+				r.failedDocs++
 				continue
 			}
-			if err := s.InsertEmbedding(h.Hash, seq, ch.Pos, result.Embedding, model, now); err != nil {
-				fmt.Fprintf(os.Stderr, "Error inserting embedding: %v\n", err)
-				failures++
-				continue
+			if err := r.processDoc(work, body); err != nil {
+				return err
 			}
-			embedded++
 		}
-		fmt.Fprintf(os.Stderr, "\rEmbedded %d/%d documents (%d chunks)...", i+1, len(hashes), embedded)
+		if err := r.flushBatch(); err != nil {
+			return err
+		}
+		if err := r.flushGroup(); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintln(os.Stderr)
-	fmt.Printf("Done. Embedded %d chunks from %d documents in %.1fs\n", embedded, len(hashes), time.Since(now).Seconds())
-	if failures > 0 {
-		return fmt.Errorf("%d chunk(s) failed to embed", failures)
+	fmt.Printf("Done. Embedded %d chunks from %d documents in %.1fs\n",
+		r.embeddedChunks, r.committedDocs, time.Since(r.now).Seconds())
+	// Once any vector commits, record the model so the next non-force run can
+	// retry pending documents instead of refusing the model change.
+	if r.committedDocs > 0 || r.embeddedChunks > 0 {
+		if err := recordModel(); err != nil {
+			return err
+		}
 	}
-	return recordModel()
+	if r.failedDocs > 0 {
+		return fmt.Errorf("%d document(s) failed to embed", r.failedDocs)
+	}
+	return nil
 }
 
 func init() {

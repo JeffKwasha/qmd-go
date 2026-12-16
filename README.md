@@ -292,7 +292,9 @@ Each index records its own model as `embed_model` in `<index>.yml`. Resolution i
 `--model` on `qmd embed`, then the file, then `QMD_EMBED_MODEL`, then the build
 default, so the environment only seeds a new index. `qmd embed --force --model
 <spec>` is how a model changes; stored vectors from another model are refused, for
-reads as well as writes.
+reads as well as writes. `qmd embed --force` probes the embedding endpoint before
+clearing anything, so a dead endpoint leaves existing vectors intact; a run with
+failed documents exits non-zero and retries the pending documents next time.
 
 ### Context Management
 

@@ -159,9 +159,7 @@ func TestEmbedRefusesConfiguredModelChange(t *testing.T) {
 	if err := s.EnsureEmbeddingBlobTable(); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.InsertEmbedding("hash1", 0, 0, []float32{1, 0}, "old-model", time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	writeTestEmbeddings(t, s, "hash1", []store.EmbeddedChunk{{Pos: 0, Vec: []float32{1, 0}}}, "old-model", time.Now())
 
 	err = embedIndex("index", false, "")
 	if err == nil {
