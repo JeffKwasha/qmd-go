@@ -1,6 +1,8 @@
 package indexer
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +11,87 @@ import (
 	"github.com/ba0f3/qmd-go/internal/store"
 	"github.com/bmatcuk/doublestar/v4"
 )
+
+// Group boundaries: writes commit every 256 changed files or ~8MiB of changed
+// content, whichever comes first. A single oversized file may exceed the byte
+// cap. Read/hash work happens outside the transaction; the write lock is held
+// only while applying a group.
+const (
+	indexGroupMaxFiles = 256
+	indexGroupMaxBytes = 8 << 20
+)
+
+type indexOpKind int
+
+const (
+	opInsert indexOpKind = iota
+	opUpdate
+)
+
+type indexOp struct {
+	kind     indexOpKind
+	path     string
+	title    string
+	hash     string
+	content  string
+	docID    int64
+	fileTime time.Time
+}
+
+func groupFull(ops, changedBytes int) bool {
+	return ops >= indexGroupMaxFiles || changedBytes >= indexGroupMaxBytes
+}
+
+func applyIndexOp(w *store.Writer, collectionName string, op indexOp, now time.Time) error {
+	if err := w.InsertContent(op.hash, op.content, now); err != nil {
+		return fmt.Errorf("inserting content for %s: %w", op.path, err)
+	}
+	switch op.kind {
+	case opUpdate:
+		if err := w.UpdateDocument(op.docID, op.title, op.hash, now); err != nil {
+			return fmt.Errorf("updating document %s: %w", op.path, err)
+		}
+	case opInsert:
+		if err := w.InsertDocument(collectionName, op.path, op.title, op.hash, op.fileTime, now); err != nil {
+			return fmt.Errorf("inserting document %s: %w", op.path, err)
+		}
+	}
+	return nil
+}
+
+func flushIndexOps(s *store.Store, collectionName string, ops []indexOp, now time.Time) error {
+	if len(ops) == 0 {
+		return nil
+	}
+	w, err := s.BeginWriter()
+	if err != nil {
+		return err
+	}
+	defer w.Rollback()
+	for _, op := range ops {
+		if err := applyIndexOp(w, collectionName, op, now); err != nil {
+			return err
+		}
+	}
+	return w.Commit()
+}
+
+func flushDeactivations(s *store.Store, collectionName string, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	w, err := s.BeginWriter()
+	if err != nil {
+		return err
+	}
+	defer w.Rollback()
+	for _, p := range paths {
+		if err := w.DeactivateDocument(collectionName, p); err != nil {
+			return fmt.Errorf("deactivating %s: %w", p, err)
+		}
+	}
+	return w.Commit()
+}
 
 func IndexFiles(s *store.Store, collectionName, rootPath, pattern string) error {
 	fsys := os.DirFS(rootPath)
@@ -23,7 +106,29 @@ func IndexFiles(s *store.Store, collectionName, rootPath, pattern string) error 
 
 	indexedCount := 0
 	updatedCount := 0
-	seenPaths := make(map[string]bool)
+	seenPaths := make(map[string]bool, len(files))
+
+	var ops []indexOp
+	groupBytes := 0
+
+	flush := func() error {
+		if len(ops) == 0 {
+			return nil
+		}
+		if err := flushIndexOps(s, collectionName, ops, now); err != nil {
+			return err
+		}
+		for _, op := range ops {
+			if op.kind == opInsert {
+				indexedCount++
+			} else {
+				updatedCount++
+			}
+		}
+		ops = ops[:0]
+		groupBytes = 0
+		return nil
+	}
 
 	for _, relPath := range files {
 		fullPath := filepath.Join(rootPath, relPath)
@@ -47,55 +152,79 @@ func IndexFiles(s *store.Store, collectionName, rootPath, pattern string) error 
 		hash := store.HashContent(content)
 		title := filepath.Base(relPath) // Simplified title extraction
 
-		// Check if exists
 		doc, err := s.FindActiveDocument(collectionName, relPath)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("finding %s: %w", relPath, err)
+		}
 		if err == nil {
-			// Update if changed
-			if doc.Hash != hash {
-				if err := s.InsertContent(hash, content, now); err != nil {
-					fmt.Fprintf(os.Stderr, "Error inserting content for %s: %v\n", relPath, err)
-					continue
-				}
-				if err := s.UpdateDocument(doc.ID, title, hash, now); err != nil {
-					fmt.Fprintf(os.Stderr, "Error updating document %s: %v\n", relPath, err)
-					continue
-				}
-				updatedCount++
+			if doc.Hash == hash {
+				continue
 			}
+			ops = append(ops, indexOp{
+				kind:    opUpdate,
+				path:    relPath,
+				title:   title,
+				hash:    hash,
+				content: content,
+				docID:   doc.ID,
+			})
 		} else {
-			// Insert new
-			if err := s.InsertContent(hash, content, now); err != nil {
-				fmt.Fprintf(os.Stderr, "Error inserting content for %s: %v\n", relPath, err)
-				continue
+			ops = append(ops, indexOp{
+				kind:     opInsert,
+				path:     relPath,
+				title:    title,
+				hash:     hash,
+				content:  content,
+				fileTime: info.ModTime(),
+			})
+		}
+		groupBytes += len(content)
+		if groupFull(len(ops), groupBytes) {
+			if err := flush(); err != nil {
+				return err
 			}
-			if err := s.InsertDocument(collectionName, relPath, title, hash, info.ModTime(), now); err != nil {
-				fmt.Fprintf(os.Stderr, "Error inserting document %s: %v\n", relPath, err)
-				continue
-			}
-			indexedCount++
 		}
 	}
+	if err := flush(); err != nil {
+		return err
+	}
 
-	// Handle deletions
-	activePaths, err := s.GetActiveDocumentPaths(collectionName)
+	// Handle deletions in bounded groups.
 	removedCount := 0
-	if err == nil {
-		for _, path := range activePaths {
-			if !seenPaths[path] {
-				if err := s.DeactivateDocument(collectionName, path); err != nil {
-					fmt.Fprintf(os.Stderr, "Error deactivating document %s: %v\n", path, err)
-					continue
-				}
-				removedCount++
+	activePaths, err := s.GetActiveDocumentPaths(collectionName)
+	if err != nil {
+		return fmt.Errorf("getting active documents: %w", err)
+	}
+	var pendingPaths []string
+	flushDeletes := func() error {
+		if len(pendingPaths) == 0 {
+			return nil
+		}
+		if err := flushDeactivations(s, collectionName, pendingPaths); err != nil {
+			return err
+		}
+		removedCount += len(pendingPaths)
+		pendingPaths = pendingPaths[:0]
+		return nil
+	}
+	for _, path := range activePaths {
+		if seenPaths[path] {
+			continue
+		}
+		pendingPaths = append(pendingPaths, path)
+		if len(pendingPaths) >= indexGroupMaxFiles {
+			if err := flushDeletes(); err != nil {
+				return err
 			}
 		}
-	} else {
-		fmt.Fprintf(os.Stderr, "Error getting active documents: %v\n", err)
+	}
+	if err := flushDeletes(); err != nil {
+		return err
 	}
 
-	// Cleanup orphans
-	if _, err := s.CleanupOrphanedContent(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error cleaning up orphans: %v\n", err)
+	// Cleanup orphans (migrated to bounded cleanup in M6).
+	if _, err := s.CleanupOrphanedContentBatched(); err != nil {
+		return fmt.Errorf("cleaning up orphans: %w", err)
 	}
 
 	fmt.Printf("Collection '%s': Indexed %d new, Updated %d, Removed %d.\n", collectionName, indexedCount, updatedCount, removedCount)

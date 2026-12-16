@@ -30,8 +30,11 @@ func NewStore(dbPath string) (*Store, error) {
 		}
 	}
 
-	// Enable WAL mode via DSN
-	dsn := fmt.Sprintf("file:%s?_journal_mode=WAL&_foreign_keys=on", dbPath)
+	// DSN: WAL + foreign keys; immediate write transactions keep grouped write
+	// transactions bounded and short; NORMAL avoids an fsync per group commit
+	// (OS/power loss can drop commits since last checkpoint, but the index is a
+	// derived cache and integrity is preserved).
+	dsn := fmt.Sprintf("file:%s?_journal_mode=WAL&_foreign_keys=on&_busy_timeout=120000&_synchronous=NORMAL&_txlock=immediate", dbPath)
 	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, err
@@ -123,11 +126,6 @@ func (s *Store) initSchema() error {
 		`CREATE INDEX IF NOT EXISTS idx_documents_collection ON documents(collection, active)`,
 		`CREATE INDEX IF NOT EXISTS idx_documents_hash ON documents(hash)`,
 		`CREATE INDEX IF NOT EXISTS idx_documents_path ON documents(path, active)`,
-		`CREATE TABLE IF NOT EXISTS llm_cache (
-			hash TEXT PRIMARY KEY,
-			result TEXT NOT NULL,
-			created_at TEXT NOT NULL
-		)`,
 		`CREATE TABLE IF NOT EXISTS content_vectors (
 			hash TEXT NOT NULL,
 			seq INTEGER NOT NULL DEFAULT 0,

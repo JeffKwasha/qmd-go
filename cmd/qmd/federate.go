@@ -318,19 +318,13 @@ func runVectors(sources []indexSource, query string, limit int, minScore float64
 			errs = append(errs, fmt.Errorf("index %q: %w", src.Name, err))
 			continue
 		}
-		// One document may contribute several chunks; the best-placed chunk is
-		// the document's rank, so the same file cannot fill the answer or add
-		// its rank twice in the fusion.
-		seen := make(map[string]bool, len(results))
+		// SearchVectorsBrute already collapses chunks to the best chunk per
+		// document (up to limit documents); minScore filters the returned list.
 		list := make([]fusedHit, 0, len(results))
 		for _, r := range results {
-			if r.Score < minScore || seen[r.Filepath] {
+			if r.Score < minScore {
 				continue
 			}
-			if collection != "" && !strings.HasPrefix(r.DisplayPath, collection+"/") {
-				continue
-			}
-			seen[r.Filepath] = true
 			list = append(list, vecHit(src, r, query))
 		}
 		lists = append(lists, list)
@@ -348,6 +342,7 @@ func runVectors(sources []indexSource, query string, limit int, minScore float64
 // indexes. Nesting the fusions is what keeps a keyword-only or vector-only
 // index useful in a federated answer.
 func runHybrid(sources []indexSource, query string, limit int, collection string, minScore float64) ([]fusedHit, error) {
+	query = lexicalTrim(query)
 	var lists [][]fusedHit
 	var errs []error
 	answered := false
@@ -383,6 +378,63 @@ func runHybrid(sources []indexSource, query string, limit int, collection string
 	for _, err := range errs {
 		fmt.Fprintf(os.Stderr, "qmd: %v\n", err)
 	}
+	// Optional cross-encoder rerank of the fused top-N. Enabled by
+	// QMD_RERANK_MODEL (or set by callers). Any failure leaves the RRF
+	// order untouched — a search must never fail for a reranker.
+	if model := os.Getenv("QMD_RERANK_MODEL"); model != "" && len(out) > 1 {
+		if reranked, err := rerankHits(model, query, out, rerankTopN()); err == nil {
+			out = reranked
+		}
+	}
+	return out, nil
+}
+
+// rerankTopN reads QMD_RERANK_TOPN (default 20).
+func rerankTopN() int {
+	n := 20
+	if v := os.Getenv("QMD_RERANK_TOPN"); v != "" {
+		fmt.Sscanf(v, "%d", &n)
+	}
+	if n < 1 {
+		return 20
+	}
+	return n
+}
+
+// rerankHits rescores the first topN hits with a cross-encoder and returns
+// them in relevance order, followed by the untouched remainder.
+func rerankHits(model, query string, hits []fusedHit, topN int) ([]fusedHit, error) {
+	if topN > len(hits) {
+		topN = len(hits)
+	}
+	docs := make([]string, topN)
+	for i := 0; i < topN; i++ {
+		docs[i] = hits[i].Body
+		if len(docs[i]) > 4000 {
+			docs[i] = docs[i][:4000]
+		}
+	}
+	results, err := llm.Rerank(model, query, docs)
+	if err != nil {
+		return nil, err
+	}
+	sort.SliceStable(results, func(a, b int) bool {
+		return results[a].RelevanceScore > results[b].RelevanceScore
+	})
+	out := make([]fusedHit, 0, len(hits))
+	seen := make([]bool, topN)
+	for _, r := range results {
+		if r.Index >= 0 && r.Index < topN && !seen[r.Index] {
+			out = append(out, hits[r.Index])
+			seen[r.Index] = true
+		}
+	}
+	for i := 0; i < topN; i++ {
+		if !seen[i] {
+			out = append(out, hits[i])
+		}
+	}
+	out = append(out, hits[topN:]...)
 	return out, nil
 }
 

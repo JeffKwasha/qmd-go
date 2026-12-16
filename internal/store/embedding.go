@@ -1,46 +1,72 @@
 package store
 
 import (
+	"container/heap"
+	"database/sql"
 	"encoding/binary"
 	"math"
+	"sort"
 	"time"
 )
 
-// GetHashesForEmbedding returns all content hashes from active documents that do not yet have embeddings.
-func (s *Store) GetHashesForEmbedding() ([]struct{ Hash, Body, Path string }, error) {
+// pendingEmbeddingWhere is the shared "active document lacks seq 0 vector"
+// predicate used by PendingEmbeddingCount and EmbeddingWorkPage.
+const pendingEmbeddingWhere = `
+	LEFT JOIN content_vectors v ON d.hash = v.hash AND v.seq = 0
+	WHERE d.active = 1 AND v.hash IS NULL`
+
+// PendingEmbeddingCount returns the number of distinct content hashes that
+// still need embedding.
+func (s *Store) PendingEmbeddingCount() (int, error) {
+	var n int
+	err := s.DB.QueryRow(`SELECT COUNT(DISTINCT d.hash) FROM documents d` + pendingEmbeddingWhere).Scan(&n)
+	return n, err
+}
+
+// EmbeddingWork identifies one distinct pending content hash; Path is the
+// lexicographically first active path holding it.
+type EmbeddingWork struct {
+	Hash string
+	Path string
+}
+
+// EmbeddingWorkPage returns up to limit pending hashes after afterHash, ordered
+// by hash, for keyset paging. Rows are fully read before returning, so callers
+// can write between pages.
+func (s *Store) EmbeddingWorkPage(afterHash string, limit int) ([]EmbeddingWork, error) {
+	if limit <= 0 {
+		limit = 50
+	}
 	rows, err := s.DB.Query(`
-		SELECT d.hash, c.doc AS body, MIN(d.path) AS path
+		SELECT d.hash, MIN(d.path) AS path
 		FROM documents d
 		JOIN content c ON d.hash = c.hash
-		LEFT JOIN content_vectors v ON d.hash = v.hash AND v.seq = 0
-		WHERE d.active = 1 AND v.hash IS NULL
+	`+pendingEmbeddingWhere+` AND d.hash > ?
 		GROUP BY d.hash
-	`)
+		ORDER BY d.hash
+		LIMIT ?
+	`, afterHash, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []struct{ Hash, Body, Path string }
+	var out []EmbeddingWork
 	for rows.Next() {
-		var h, body, path string
-		if err := rows.Scan(&h, &body, &path); err != nil {
+		var w EmbeddingWork
+		if err := rows.Scan(&w.Hash, &w.Path); err != nil {
 			return nil, err
 		}
-		out = append(out, struct{ Hash, Body, Path string }{h, body, path})
+		out = append(out, w)
 	}
 	return out, rows.Err()
 }
 
-// GetHashesNeedingEmbeddingCount returns the number of unique content hashes that need embedding.
-func (s *Store) GetHashesNeedingEmbeddingCount() (int, error) {
-	var n int
-	err := s.DB.QueryRow(`
-		SELECT COUNT(DISTINCT d.hash)
-		FROM documents d
-		LEFT JOIN content_vectors v ON d.hash = v.hash AND v.seq = 0
-		WHERE d.active = 1 AND v.hash IS NULL
-	`).Scan(&n)
-	return n, err
+// ContentByHash fetches the document body by primary key without holding rows
+// open.
+func (s *Store) ContentByHash(hash string) (string, error) {
+	var body string
+	err := s.DB.QueryRow(`SELECT doc FROM content WHERE hash = ?`, hash).Scan(&body)
+	return body, err
 }
 
 // EnsureEmbeddingBlobTable creates the embedding_blobs table if it does not exist.
@@ -55,21 +81,39 @@ func (s *Store) EnsureEmbeddingBlobTable() error {
 	return err
 }
 
-// InsertEmbedding inserts one embedding into content_vectors and embedding_blobs.
-func (s *Store) InsertEmbedding(hash string, seq, pos int, embedding []float32, model string, embeddedAt time.Time) error {
-	hashSeq := hash + "_" + itoa(seq)
-	blob := float32SliceToBlob(embedding)
-	_, err := s.DB.Exec(`
-		INSERT OR REPLACE INTO content_vectors (hash, seq, pos, model, embedded_at)
-		VALUES (?, ?, ?, ?, ?)
-	`, hash, seq, pos, model, embeddedAt.Format(time.RFC3339))
-	if err != nil {
+// EmbeddedChunk is one chunk position and its vector for ReplaceEmbeddings.
+type EmbeddedChunk struct {
+	Pos int
+	Vec []float32
+}
+
+// ReplaceEmbeddings atomically replaces all vectors for hash: previous
+// content_vectors and embedding_blobs rows for the hash are pruned in the same
+// Writer transaction, then chunks are written with seq = slice index.
+func (w *Writer) ReplaceEmbeddings(hash string, items []EmbeddedChunk, model string, embeddedAt time.Time) error {
+	if _, err := w.tx.Exec(`DELETE FROM embedding_blobs WHERE hash_seq IN (
+		SELECT hash || '_' || seq FROM content_vectors WHERE hash = ?
+	)`, hash); err != nil {
 		return err
 	}
-	_, err = s.DB.Exec(`
-		INSERT OR REPLACE INTO embedding_blobs (hash_seq, embedding) VALUES (?, ?)
-	`, hashSeq, blob)
-	return err
+	if _, err := w.tx.Exec(`DELETE FROM content_vectors WHERE hash = ?`, hash); err != nil {
+		return err
+	}
+	at := embeddedAt.Format(time.RFC3339)
+	for seq, item := range items {
+		if _, err := w.tx.Exec(`
+			INSERT INTO content_vectors (hash, seq, pos, model, embedded_at)
+			VALUES (?, ?, ?, ?, ?)
+		`, hash, seq, item.Pos, model, at); err != nil {
+			return err
+		}
+		if _, err := w.tx.Exec(`
+			INSERT INTO embedding_blobs (hash_seq, embedding) VALUES (?, ?)
+		`, hash+"_"+itoa(seq), float32SliceToBlob(item.Vec)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func itoa(i int) string {
@@ -94,27 +138,111 @@ func float32SliceToBlob(f []float32) []byte {
 	return b
 }
 
-// BlobToFloat32Slice decodes a BLOB back to float32 slice (for vsearch).
-func BlobToFloat32Slice(b []byte) []float32 {
-	n := len(b) / 4
-	out := make([]float32, n)
-	for i := 0; i < n; i++ {
-		out[i] = float32frombits(binary.LittleEndian.Uint32(b[i*4:]))
-	}
-	return out
+const clearEmbeddingBatch = 500
+
+// checkpointPassive asks SQLite to checkpoint frames without blocking on
+// readers. A busy answer is fine; a later writer/close checkpoints again.
+func checkpointPassive(s *Store) {
+	var busy, logFrames, checkpointed int
+	_ = s.DB.QueryRow(`PRAGMA wal_checkpoint(PASSIVE)`).Scan(&busy, &logFrames, &checkpointed)
 }
 
-func float32frombits(x uint32) float32 {
-	return math.Float32frombits(x)
-}
-
-// ClearAllEmbeddings removes all rows from content_vectors and embedding_blobs (force re-embed).
+// ClearAllEmbeddings removes all rows from content_vectors and embedding_blobs
+// (force re-embed) in bounded hash batches, pairing vector/blob deletes per hash
+// in one Writer transaction and checkpointing between batches.
 func (s *Store) ClearAllEmbeddings() error {
-	if _, err := s.DB.Exec(`DELETE FROM content_vectors`); err != nil {
-		return err
+	afterHash := ""
+	for {
+		rows, err := s.DB.Query(`
+			SELECT DISTINCT hash FROM content_vectors
+			WHERE hash > ? ORDER BY hash LIMIT ?
+		`, afterHash, clearEmbeddingBatch)
+		if err != nil {
+			return err
+		}
+		var hashes []string
+		for rows.Next() {
+			var hash string
+			if err := rows.Scan(&hash); err != nil {
+				rows.Close()
+				return err
+			}
+			hashes = append(hashes, hash)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		if len(hashes) == 0 {
+			break
+		}
+		w, err := s.BeginWriter()
+		if err != nil {
+			return err
+		}
+		for _, hash := range hashes {
+			if _, err := w.tx.Exec(`DELETE FROM embedding_blobs WHERE hash_seq IN (
+				SELECT hash || '_' || seq FROM content_vectors WHERE hash = ?
+			)`, hash); err != nil {
+				w.Rollback()
+				return err
+			}
+			if _, err := w.tx.Exec(`DELETE FROM content_vectors WHERE hash = ?`, hash); err != nil {
+				w.Rollback()
+				return err
+			}
+		}
+		if err := w.Commit(); err != nil {
+			return err
+		}
+		afterHash = hashes[len(hashes)-1]
+		checkpointPassive(s)
 	}
-	_, err := s.DB.Exec(`DELETE FROM embedding_blobs`)
-	return err
+	// Orphan blobs (no matching content_vectors row) in bounded batches.
+	afterSeq := ""
+	for {
+		rows, err := s.DB.Query(`
+			SELECT hash_seq FROM embedding_blobs
+			WHERE hash_seq > ? ORDER BY hash_seq LIMIT ?
+		`, afterSeq, clearEmbeddingBatch)
+		if err != nil {
+			return err
+		}
+		var keys []string
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				rows.Close()
+				return err
+			}
+			keys = append(keys, key)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		if len(keys) == 0 {
+			break
+		}
+		w, err := s.BeginWriter()
+		if err != nil {
+			return err
+		}
+		for _, key := range keys {
+			if _, err := w.tx.Exec(`DELETE FROM embedding_blobs WHERE hash_seq = ?`, key); err != nil {
+				w.Rollback()
+				return err
+			}
+		}
+		if err := w.Commit(); err != nil {
+			return err
+		}
+		afterSeq = keys[len(keys)-1]
+		checkpointPassive(s)
+	}
+	return nil
 }
 
 // VecSearchResult is one vector search hit.
@@ -125,109 +253,180 @@ type VecSearchResult struct {
 	Body        string
 	Score       float64
 	Hash        string
-	// Pos is the character offset of the chunk that matched, for snippets.
+	// Pos is the byte offset of the chunk that matched, for snippets.
 	Pos int
 }
 
-// SearchVectorsBrute does brute-force cosine similarity search over embedding_blobs.
-// queryEmbedding must be the same dimension as stored embeddings. Returns results sorted by score descending.
+// afterVectorScan is a test hook invoked after the streaming SELECT closes and
+// before winners are hydrated.
+var afterVectorScan func()
+
+// vectorWinner is one document's best-scoring chunk from the streaming scan.
+type vectorWinner struct {
+	id    int64
+	hash  string
+	pos   int
+	score float64
+}
+
+func winnerWorse(a, b vectorWinner) bool {
+	if a.score != b.score {
+		return a.score < b.score
+	}
+	if a.id != b.id {
+		return a.id > b.id
+	}
+	return a.pos > b.pos
+}
+
+func winnerBetter(a, b vectorWinner) bool { return winnerWorse(b, a) }
+
+type winnerHeap []vectorWinner
+
+func (h winnerHeap) Len() int           { return len(h) }
+func (h winnerHeap) Less(i, j int) bool { return winnerWorse(h[i], h[j]) }
+func (h winnerHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *winnerHeap) Push(x any)        { *h = append(*h, x.(vectorWinner)) }
+func (h *winnerHeap) Pop() any {
+	old := *h
+	n := len(old)
+	w := old[n-1]
+	*h = old[:n-1]
+	return w
+}
+
+// cosineBlob scores a stored float32 blob against query without allocating a
+// slice for the stored vector. A length mismatch returns ok=false.
+func cosineBlob(query []float32, queryNorm float64, blob []byte) (float64, bool) {
+	if len(query) == 0 || len(blob) != 4*len(query) {
+		return 0, false
+	}
+	var dot, normB float64
+	for i := range query {
+		v := math.Float32frombits(binary.LittleEndian.Uint32(blob[i*4:]))
+		q := query[i]
+		dot += float64(q) * float64(v)
+		normB += float64(v) * float64(v)
+	}
+	if queryNorm == 0 || normB == 0 {
+		return 0, true
+	}
+	return dot / (queryNorm * math.Sqrt(normB)), true
+}
+
+// SearchVectorsBrute streams chunks in documents-first order, collapsing to the
+// best chunk per active document (equal scores prefer smaller pos) and returns
+// up to limit DOCUMENTS sorted by score desc, document id asc, pos asc. Winner
+// rows are hydrated by (id, hash, active=1), so a concurrent update or delete
+// skips the stale winner instead of returning mismatched content.
 func (s *Store) SearchVectorsBrute(queryEmbedding []float32, limit int, collection string) ([]VecSearchResult, error) {
-	// The collection filter belongs in the query: the caller's limit must count
-	// rows of that collection, not rows that survive afterwards.
+	if limit <= 0 {
+		return []VecSearchResult{}, nil
+	}
+	queryNorm := 0.0
+	for _, v := range queryEmbedding {
+		queryNorm += float64(v) * float64(v)
+	}
+	queryNorm = math.Sqrt(queryNorm)
+
 	query := `
-		SELECT eb.hash_seq, eb.embedding,
-			'qmd://' || d.collection || '/' || d.path AS filepath,
-			d.collection || '/' || d.path AS display_path,
-			d.title, content.doc AS body, d.hash, cv.pos
-		FROM embedding_blobs eb
-		JOIN content_vectors cv ON cv.hash || '_' || cv.seq = eb.hash_seq
-		JOIN documents d ON d.hash = cv.hash AND d.active = 1
-		JOIN content ON content.hash = d.hash`
+		SELECT d.id, d.hash, cv.seq, cv.pos, eb.embedding
+		FROM documents d
+		CROSS JOIN content_vectors cv ON cv.hash = d.hash
+		CROSS JOIN embedding_blobs eb ON eb.hash_seq = cv.hash || '_' || cv.seq
+		WHERE d.active = 1`
 	var args []any
 	if collection != "" {
-		query += ` WHERE d.collection = ?`
+		query += ` AND d.id IN (SELECT id FROM documents WHERE collection = ?)`
 		args = append(args, collection)
 	}
+	query += ` ORDER BY d.id, cv.seq`
+
 	rows, err := s.DB.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
-	type row struct {
-		HashSeq     string
-		Embedding   []byte
-		Filepath    string
-		DisplayPath string
-		Title       string
-		Body        string
-		Hash        string
-		Pos         int
+	h := make(winnerHeap, 0, limit)
+	pushWinner := func(w vectorWinner) {
+		if len(h) < limit {
+			heap.Push(&h, w)
+			return
+		}
+		if winnerBetter(w, h[0]) {
+			h[0] = w
+			heap.Fix(&h, 0)
+		}
 	}
-	var rowsList []row
+
+	var currentID int64 = -1
+	var best vectorWinner
+	hasBest := false
+	flushDoc := func() {
+		if hasBest {
+			pushWinner(best)
+			hasBest = false
+		}
+	}
 	for rows.Next() {
-		var r row
-		if err := rows.Scan(&r.HashSeq, &r.Embedding, &r.Filepath, &r.DisplayPath, &r.Title, &r.Body, &r.Hash, &r.Pos); err != nil {
+		var id int64
+		var hash string
+		var seq, pos int
+		var blob sql.RawBytes
+		if err := rows.Scan(&id, &hash, &seq, &pos, &blob); err != nil {
+			rows.Close()
 			return nil, err
 		}
-		rowsList = append(rowsList, r)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	// Cosine similarity with each, then sort and limit
-	type scored struct {
-		r     row
-		score float64
-	}
-	scores := make([]scored, 0, len(rowsList))
-	for _, r := range rowsList {
-		vec := BlobToFloat32Slice(r.Embedding)
-		sim := cosineSimilarity(queryEmbedding, vec)
-		scores = append(scores, scored{r: r, score: sim})
-	}
-	// Sort descending by score
-	for i := 0; i < len(scores); i++ {
-		for j := i + 1; j < len(scores); j++ {
-			if scores[j].score > scores[i].score {
-				scores[i], scores[j] = scores[j], scores[i]
-			}
+		score, ok := cosineBlob(queryEmbedding, queryNorm, blob)
+		if !ok {
+			continue
+		}
+		if id != currentID {
+			flushDoc()
+			currentID = id
+			hasBest = false
+		}
+		if !hasBest || score > best.score || (score == best.score && pos < best.pos) {
+			best = vectorWinner{id: id, hash: hash, pos: pos, score: score}
+			hasBest = true
 		}
 	}
-	if limit <= 0 || limit > len(scores) {
-		limit = len(scores)
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
 	}
-	out := make([]VecSearchResult, 0, limit)
-	for i := 0; i < limit && i < len(scores); i++ {
-		s := scores[i]
-		out = append(out, VecSearchResult{
-			Filepath:    s.r.Filepath,
-			DisplayPath: s.r.DisplayPath,
-			Title:       s.r.Title,
-			Body:        s.r.Body,
-			Score:       s.score,
-			Hash:        s.r.Hash,
-			Pos:         s.r.Pos,
-		})
+	rows.Close()
+	flushDoc()
+
+	if afterVectorScan != nil {
+		afterVectorScan()
+	}
+
+	winners := []vectorWinner(h)
+	sort.Slice(winners, func(i, j int) bool { return winnerBetter(winners[i], winners[j]) })
+	out := make([]VecSearchResult, 0, len(winners))
+	for _, w := range winners {
+		var r VecSearchResult
+		err := s.DB.QueryRow(`
+			SELECT
+				'qmd://' || d.collection || '/' || d.path,
+				d.collection || '/' || d.path,
+				d.title, content.doc, d.hash
+			FROM documents d
+			JOIN content ON content.hash = d.hash
+			WHERE d.id = ? AND d.hash = ? AND d.active = 1
+		`, w.id, w.hash).Scan(&r.Filepath, &r.DisplayPath, &r.Title, &r.Body, &r.Hash)
+		if err == sql.ErrNoRows {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		r.Score = w.score
+		r.Pos = w.pos
+		out = append(out, r)
 	}
 	return out, nil
-}
-
-func cosineSimilarity(a, b []float32) float64 {
-	if len(a) != len(b) || len(a) == 0 {
-		return 0
-	}
-	var dot, normA, normB float64
-	for i := range a {
-		dot += float64(a[i]) * float64(b[i])
-		normA += float64(a[i]) * float64(a[i])
-		normB += float64(b[i]) * float64(b[i])
-	}
-	if normA == 0 || normB == 0 {
-		return 0
-	}
-	return dot / (math.Sqrt(normA) * math.Sqrt(normB))
 }
 
 // EmbeddingModels lists the distinct models recorded for stored vectors, sorted.

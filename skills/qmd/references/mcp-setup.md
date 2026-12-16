@@ -99,7 +99,7 @@ Get index health and collection information.
 
 ### Slow searches
 - For faster results, use `qmd_search` instead of `qmd_query`
-- The first search may be slow while models load (~3GB)
+- The first search may be slow while the embedding endpoint cold-loads the model
 - Subsequent searches are much faster
 
 ## Choosing Between CLI and MCP

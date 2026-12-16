@@ -42,8 +42,9 @@ qmd search <query>                # BM25 full-text search
 qmd vsearch <query>               # Vector similarity search
 qmd query <query>                 # Hybrid search (BM25 + vector, RRF)
 qmd mcp                           # Run MCP server (stdio)
-qmd cleanup                       # Remove cache, orphaned data, vacuum DB
+qmd cleanup                       # Remove orphaned data (--dry-run report; --vacuum opt-in)
 qmd --version                     # Version, build stamp, backend and default model
+./install.sh                      # Build with fts5 and install (DEST=... overrides)
 ```
 
 ## Collection Management
@@ -144,9 +145,9 @@ go test -tags fts5 ./...
 ## Architecture
 
 - SQLite FTS5 for full-text search (BM25)
-- Embeddings stored in SQLite (embedding_blobs); generated via Ollama/OpenAI-compatible API or GGUF (build with -tags gguf; Hugging Face auto-download in internal/huggingface)
+- Embeddings stored in SQLite (embedding_blobs); generated via an OpenAI-compatible embedding API (including Ollama)
 - Reciprocal Rank Fusion (RRF) for combining BM25 and vector results
-- Token-based chunking: 800 tokens/chunk with 15% overlap (character-based in Go)
+- Token-based chunking: 800 tokens/chunk with 15% overlap (byte-budget chunks aligned to rune boundaries in Go)
 
 ## Important: Do NOT run automatically
 
