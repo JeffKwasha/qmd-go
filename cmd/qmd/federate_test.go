@@ -309,12 +309,7 @@ func TestFindDocSkipsIndexesWithoutTheFile(t *testing.T) {
 			return
 		}
 		now := time.Now()
-		if err := st.InsertContent(store.HashContent("body"), "body", now); err != nil {
-			t.Fatal(err)
-		}
-		if err := st.InsertDocument(collection, docPath, "title", store.HashContent("body"), now, now); err != nil {
-			t.Fatal(err)
-		}
+		writeTestDoc(t, st, collection, docPath, "title", store.HashContent("body"), "body", now, now)
 	}
 	makeIndex("alpha", "alpha", "") // no documents at all
 	makeIndex("beta", "beta", "report.md")
@@ -377,12 +372,7 @@ func vectorIndex(t *testing.T, dir, name string, docs []struct {
 	now := time.Now()
 	for i, d := range docs {
 		hash := store.HashContent(d.path)
-		if err := st.InsertContent(hash, "body "+d.path, now); err != nil {
-			t.Fatal(err)
-		}
-		if err := st.InsertDocument(d.collection, d.path, d.path, hash, now, now); err != nil {
-			t.Fatal(err)
-		}
+		writeTestDoc(t, st, d.collection, d.path, d.path, hash, "body "+d.path, now, now)
 		if err := st.InsertEmbedding(hash, i, 0, d.vec, "model", now); err != nil {
 			t.Fatal(err)
 		}
@@ -458,12 +448,7 @@ func TestMultiGetGlobCarriesIndex(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = st.Close() })
 		hash := store.HashContent(docPath)
-		if err := st.InsertContent(hash, "body", now); err != nil {
-			t.Fatal(err)
-		}
-		if err := st.InsertDocument(collection, docPath, docPath, hash, now, now); err != nil {
-			t.Fatal(err)
-		}
+		writeTestDoc(t, st, collection, docPath, docPath, hash, "body", now, now)
 		cfg, err := config.LoadConfigFor(name)
 		if err != nil {
 			t.Fatal(err)
@@ -506,12 +491,7 @@ func TestRunHybridFailsWhenTheOnlyIndexCannotAnswer(t *testing.T) {
 	// A document, no vector table (never embedded), and a broken full-text index.
 	now := time.Now()
 	hash := store.HashContent("plain")
-	if err := st.InsertContent(hash, "plain body", now); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.InsertDocument("c", "a.md", "a", hash, now, now); err != nil {
-		t.Fatal(err)
-	}
+	writeTestDoc(t, st, "c", "a.md", "a", hash, "plain body", now, now)
 	if _, err := st.DB.Exec(`DROP TABLE documents_fts; CREATE TABLE documents_fts(x)`); err != nil {
 		t.Fatal(err)
 	}
@@ -624,9 +604,8 @@ func TestRunVectorsAnchorsCenteredSnippets(t *testing.T) {
 	t.Cleanup(func() { _ = st.Close() })
 	now := time.Now()
 	hash := store.HashContent("doc")
+	writeTestDoc(t, st, "c", "doc.md", "doc", hash, body, now, now)
 	for _, step := range []func() error{
-		func() error { return st.InsertContent(hash, body, now) },
-		func() error { return st.InsertDocument("c", "doc.md", "doc", hash, now, now) },
 		func() error { return st.EnsureEmbeddingBlobTable() },
 		func() error { return st.InsertEmbedding(hash, 0, pos, []float32{1, 0}, "model", now) },
 	} {

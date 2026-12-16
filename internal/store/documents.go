@@ -13,20 +13,6 @@ func HashContent(content string) string {
 	return hex.EncodeToString(hash[:])
 }
 
-func (s *Store) InsertContent(hash, content string, createdAt time.Time) error {
-	_, err := s.DB.Exec(`INSERT OR IGNORE INTO content (hash, doc, created_at) VALUES (?, ?, ?)`,
-		hash, content, createdAt.Format(time.RFC3339))
-	return err
-}
-
-func (s *Store) InsertDocument(collection, path, title, hash string, createdAt, modifiedAt time.Time) error {
-	_, err := s.DB.Exec(`
-		INSERT INTO documents (collection, path, title, hash, created_at, modified_at, active)
-		VALUES (?, ?, ?, ?, ?, ?, 1)
-	`, collection, path, title, hash, createdAt.Format(time.RFC3339), modifiedAt.Format(time.RFC3339))
-	return err
-}
-
 type Document struct {
 	ID         int64
 	Collection string
@@ -57,24 +43,6 @@ func (s *Store) FindActiveDocument(collection, path string) (*Document, error) {
 	doc.ModifiedAt, _ = time.Parse(time.RFC3339, modifiedAt)
 
 	return &doc, nil
-}
-
-func (s *Store) UpdateDocument(id int64, title, hash string, modifiedAt time.Time) error {
-	_, err := s.DB.Exec(`UPDATE documents SET title = ?, hash = ?, modified_at = ? WHERE id = ?`,
-		title, hash, modifiedAt.Format(time.RFC3339), id)
-	return err
-}
-
-func (s *Store) UpdateDocumentTitle(id int64, title string, modifiedAt time.Time) error {
-	_, err := s.DB.Exec(`UPDATE documents SET title = ?, modified_at = ? WHERE id = ?`,
-		title, modifiedAt.Format(time.RFC3339), id)
-	return err
-}
-
-func (s *Store) DeactivateDocument(collection, path string) error {
-	_, err := s.DB.Exec(`UPDATE documents SET active = 0 WHERE collection = ? AND path = ? AND active = 1`,
-		collection, path)
-	return err
 }
 
 func (s *Store) GetActiveDocumentPaths(collection string) ([]string, error) {
