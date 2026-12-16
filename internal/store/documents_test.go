@@ -61,9 +61,9 @@ func TestDocumentsCRUD(t *testing.T) {
 	}
 
 	// Cleanup
-	affected, err := s.CleanupOrphanedContent()
+	affected, err := s.CleanupOrphanedContentBatched()
 	if err != nil {
-		t.Fatalf("CleanupOrphanedContent failed: %v", err)
+		t.Fatalf("CleanupOrphanedContentBatched failed: %v", err)
 	}
 	if affected != 1 {
 		t.Errorf("Expected 1 orphaned content deleted, got %d", affected)

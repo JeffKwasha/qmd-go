@@ -223,7 +223,7 @@ func IndexFiles(s *store.Store, collectionName, rootPath, pattern string) error 
 	}
 
 	// Cleanup orphans (migrated to bounded cleanup in M6).
-	if _, err := s.CleanupOrphanedContent(); err != nil {
+	if _, err := s.CleanupOrphanedContentBatched(); err != nil {
 		return fmt.Errorf("cleaning up orphans: %w", err)
 	}
 

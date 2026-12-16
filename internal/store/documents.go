@@ -63,17 +63,6 @@ func (s *Store) GetActiveDocumentPaths(collection string) ([]string, error) {
 	return paths, nil
 }
 
-func (s *Store) CleanupOrphanedContent() (int64, error) {
-	res, err := s.DB.Exec(`
-		DELETE FROM content
-		WHERE hash NOT IN (SELECT DISTINCT hash FROM documents WHERE active = 1)
-	`)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
-}
-
 // DocPath is a document path entry for listing or glob matching.
 type DocPath struct {
 	Filepath    string
