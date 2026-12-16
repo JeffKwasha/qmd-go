@@ -173,7 +173,7 @@ Or configure MCP manually in `~/.claude/settings.json`:
 - **SQLite FTS5** – Full-text search (BM25)
 - **Embeddings** – Stored in SQLite; generated via an OpenAI-compatible embedding API (including Ollama)
 - **Hybrid search** – `query` combines BM25 and vector results using Reciprocal Rank Fusion (RRF)
-- **Chunking** – 800 tokens per chunk, 15% overlap (character-based in Go)
+- **Chunking** – 800 tokens per chunk, 15% overlap (byte-budget chunks aligned to rune boundaries in Go)
 - **Index** – `db_path` in `<index>.yml`, else `QMD_DB_DIR/<name>.sqlite`, else `INDEX_PATH`, else `~/.cache/qmd/<name>.sqlite`. A relative `db_path` is refused; it would be one database per working directory
 
 ```
@@ -283,6 +283,10 @@ qmd embed
 # Force re-embed everything
 qmd embed -f
 ```
+
+If you upgrade from a release before rune-aligned chunk boundaries, run
+`qmd embed --force` once for exact chunk-boundary vectors (optional; stale
+vectors remain approximately usable).
 
 Each index records its own model as `embed_model` in `<index>.yml`. Resolution is
 `--model` on `qmd embed`, then the file, then `QMD_EMBED_MODEL`, then the build

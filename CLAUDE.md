@@ -147,7 +147,7 @@ go test -tags fts5 ./...
 - SQLite FTS5 for full-text search (BM25)
 - Embeddings stored in SQLite (embedding_blobs); generated via an OpenAI-compatible embedding API (including Ollama)
 - Reciprocal Rank Fusion (RRF) for combining BM25 and vector results
-- Token-based chunking: 800 tokens/chunk with 15% overlap (character-based in Go)
+- Token-based chunking: 800 tokens/chunk with 15% overlap (byte-budget chunks aligned to rune boundaries in Go)
 
 ## Important: Do NOT run automatically
 

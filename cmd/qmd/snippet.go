@@ -4,14 +4,16 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+
+	"github.com/ba0f3/qmd-go/internal/store"
 )
 
 // Snippets show the passage a hit came from, not the top of the file. The
 // anchor is either the offset of the chunk whose vector matched, or, for a
 // full-text hit, the first occurrence of the longest query term.
 //
-// Both are characters. The line number is derived from the document so an agent
-// can ask for the lines around the hit with `get file:line`.
+// Both are byte offsets into the document. The line number is derived from the
+// document so an agent can ask for the lines around the hit with `get file:line`.
 
 // queryTerms returns the searchable words of a query, longest first, so the
 // most specific one anchors the snippet.
@@ -51,9 +53,10 @@ func anchorFor(body, query string, chunkPos int) int {
 	return 0
 }
 
-// centeredSnippet returns at most maxLen characters around anchor, starting at a
-// line boundary, plus the 1-based line that excerpt starts on. An ellipsis marks
-// a cut at either end.
+// centeredSnippet returns a snippet of at most maxLen bytes around anchor,
+// starting at a line boundary and ending on a rune boundary, plus the 1-based
+// line that excerpt starts on. An ellipsis marks a cut at either end (the
+// ellipsis bytes are additional to maxLen).
 func centeredSnippet(body string, anchor, maxLen int) (string, int) {
 	if body == "" || maxLen <= 0 {
 		return "", 1
@@ -76,9 +79,14 @@ func centeredSnippet(body string, anchor, maxLen int) (string, int) {
 	if nl := strings.LastIndexByte(body[:start], '\n'); nl >= 0 {
 		start = nl + 1
 	}
+	start = store.RuneAlignUp(body, start)
 	end := start + maxLen
 	if end > len(body) {
 		end = len(body)
+	}
+	end = store.RuneAlignDown(body, end)
+	if end <= start {
+		end = store.NextRuneEnd(body, start)
 	}
 	line := 1 + strings.Count(body[:start], "\n")
 	text := body[start:end]

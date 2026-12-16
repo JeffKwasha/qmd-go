@@ -113,7 +113,7 @@ type VecSearchResult struct {
 	Body        string
 	Score       float64
 	Hash        string
-	// Pos is the character offset of the chunk that matched, for snippets.
+	// Pos is the byte offset of the chunk that matched, for snippets.
 	Pos int
 }
 
