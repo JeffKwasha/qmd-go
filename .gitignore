@@ -12,7 +12,7 @@ finetune/data/train/
 qmd
 qmd-go
 !qmd/
-.deps/
-llama-go/build/
-llama-go/llama.cpp/
 .worktrees/
+
+# Local historical records (benchmark logs, old fine-tuning work)
+history/

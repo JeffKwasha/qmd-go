@@ -4,8 +4,8 @@ How to reproduce the published numbers for the memory prototype — exactly,
 down to the dataset revision and the scoring rules — so anyone can verify
 them and so future changes can be compared honestly.
 
-**Results:** [Benchmarked.md](Benchmarked.md) (append-only log; each run
-records its config). **Design:** [agentic-memory.md](agentic-memory.md).
+**Results:** local gitignored log at `history/Benchmarked.md` (append-only; each
+run records its config). **Design:** [agentic-memory.md](agentic-memory.md).
 
 ## 1. What is measured
 
@@ -101,12 +101,11 @@ QMD_BENCH_DATA=~/wrk/benchmarks/longmemeval/longmemeval_s_cleaned.json \
 
 Optional vector arm: start the embedding endpoint (e.g.
 `systemctl --user start llama-swap.service`), set
-`OLLAMA_HOST=http://localhost:8123/v1 QMD_EMBED_BACKEND=api
-QMD_EMBED_MODEL=<model>`, and re-run with `QMD_BENCH_VECTORS=1`.
+`OLLAMA_HOST=http://localhost:8123/v1 QMD_EMBED_MODEL=<model>`, and re-run with `QMD_BENCH_VECTORS=1`.
 
 ## 7. Publishing a run
 
-Append one block per run to [Benchmarked.md](Benchmarked.md) recording:
+Append one block per run to `history/Benchmarked.md` (gitignored) recording:
 
 - date, branch + commit, dataset file + sha256, tier (oracle/S),
 - arms run, embedding model/endpoint (or `n/a (FTS-only)`),

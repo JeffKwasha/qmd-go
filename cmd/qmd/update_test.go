@@ -138,7 +138,6 @@ func fakeEmbedBackend(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	t.Setenv("OLLAMA_HOST", srv.URL)
-	t.Setenv("QMD_EMBED_BACKEND", "api")
 }
 
 func TestEmbedRefusesConfiguredModelChange(t *testing.T) {

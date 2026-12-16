@@ -1,4 +1,4 @@
-# Build qmd and qmd-gguf binaries on version tags and publish to GitHub Releases.
+# Build qmd binaries on version tags and publish to GitHub Releases.
 # Push a tag: git tag v1.0.0 && git push origin v1.0.0
 
 name: Release
@@ -65,40 +65,10 @@ jobs:
           name: qmd-${{ matrix.goos }}-${{ matrix.goarch }}
           path: qmd-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goos == 'windows' && '.exe' || '' }}
 
-  build-qmd-gguf:
-    name: build qmd-gguf (Linux amd64)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v4
-        with:
-          go-version: '1.23'
-
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake git
-
-      - name: Build qmd-gguf using Makefile
-        env:
-          CGO_ENABLED: '1'
-        run: |
-          make deps-gguf
-          make build-gguf LDFLAGS="-s -w"
-          mv qmd qmd-gguf-linux-amd64
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: qmd-gguf-linux-amd64
-          path: qmd-gguf-linux-amd64
-
   release:
     name: create release
     runs-on: ubuntu-latest
-    needs: [build-qmd, build-qmd-gguf]
+    needs: [build-qmd]
     steps:
       - name: Download all artifacts
         uses: actions/download-artifact@v4

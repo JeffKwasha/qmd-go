@@ -2,9 +2,9 @@
 
 An on-device search engine for everything you need to remember. Index your markdown notes, meeting transcripts, documentation, and knowledge bases. Search with keywords or natural language. Ideal for your agentic flows.
 
-QMD combines BM25 full-text search and vector semantic search, merged with reciprocal rank fusion. Embeddings come from Ollama or any OpenAI-compatible API, or from a local GGUF model in the GGUF build. All of it runs locally.
+QMD combines BM25 full-text search and vector semantic search, merged with reciprocal rank fusion. Embeddings come from an OpenAI-compatible API (including Ollama). All of it runs locally.
 
-**This project is a fork of [tobi/qmd](https://github.com/tobi/qmd)** (Go port, optional GGUF embedding backend).
+**This project is a fork of [tobi/qmd](https://github.com/tobi/qmd)** (Go port).
 
 ## Quick Start
 
@@ -171,7 +171,7 @@ Or configure MCP manually in `~/.claude/settings.json`:
 ## Architecture
 
 - **SQLite FTS5** – Full-text search (BM25)
-- **Embeddings** – Stored in SQLite; generated via Ollama, any OpenAI-compatible API, or local GGUF (purego, no CGO)
+- **Embeddings** – Stored in SQLite; generated via an OpenAI-compatible embedding API (including Ollama)
 - **Hybrid search** – `query` combines BM25 and vector results using Reciprocal Rank Fusion (RRF)
 - **Chunking** – 800 tokens per chunk, 15% overlap (character-based in Go)
 - **Index** – `db_path` in `<index>.yml`, else `QMD_DB_DIR/<name>.sqlite`, else `INDEX_PATH`, else `~/.cache/qmd/<name>.sqlite`. A relative `db_path` is refused; it would be one database per working directory
@@ -189,16 +189,15 @@ Query ──┬──► BM25 (FTS5) ──► Ranked list
 
 - **Go** 1.23 or later (for building)
 - **SQLite** with FTS5 (e.g. `github.com/mattn/go-sqlite3` – enable via build tag `fts5`)
-- **Embeddings**: [Ollama](https://ollama.ai) (default), any OpenAI-compatible API, or local GGUF via **purego** (no CGO; build `libllama_go` with `make deps-purego` and `make build-purego`)
+- **Embeddings**: an OpenAI-compatible embedding endpoint (including [Ollama](https://ollama.ai))
 
 ### Build tags
 
 | Tag   | Purpose |
 |-------|---------|
 | `fts5` | **Use for normal builds.** Enables SQLite FTS5 full-text search. Without it, `qmd search` and related features will not work. |
-| `gguf` | Optional. Enables local GGUF embedding models (no Ollama required). **Preferred: purego (no CGO)** — build the shared library with `make deps-purego` and `make build-purego`, then `make build-gguf`. Fallback: CGO with [go-llama.cpp](https://github.com/go-skynet/go-llama.cpp) via `make deps-gguf` then `make build-gguf`. |
 
-**Examples:** `make build` (outputs `qmd`) or `go build -tags fts5 -o qmd ./cmd/qmd`. For GGUF embeddings: `make build-gguf`.
+**Examples:** `make build` (outputs `qmd`) or `go build -tags fts5 -o qmd ./cmd/qmd`.
 
 ## Installation
 
@@ -240,44 +239,15 @@ go test -tags fts5 ./...
 ./install.sh
 ```
 
-### Testing the GGUF build
+### Quick sanity check
 
-1. **Build with GGUF** (purego, no CGO — recommended):
-
-   ```sh
-   make deps-purego  # once: clone llama.cpp into llama-go/
-   make build-purego # build libllama_go (shared library)
-   make build-gguf   # produces qmd-go (loads lib at runtime)
-   ```
-
-   Or with CGO (go-llama.cpp) as fallback:
-
-   ```sh
-   make deps-gguf    # once: clone go-llama.cpp, build libbinding.a
-   make build-gguf   # produces qmd-go
-   ```
-
-2. **Run unit tests** (including GGUF default/backend logic):
-
-   ```sh
-   go test -tags fts5 ./internal/llm/...
-   go test -tags gguf,fts5 ./internal/llm/...   # with GGUF tag
-   ```
-
-3. **Manual embed test** (first run downloads Nomic Embed v1.5 Q8_0, ~146MB, to `~/.cache/qmd/models`):
-
-   ```sh
-   ./qmd-go collection add . --name test
-   ./qmd-go update
-   ./qmd-go embed    # uses local GGUF by default; no Ollama needed
-   ./qmd-go vsearch "some query"
-   ```
-
-4. **Force API backend** with the GGUF binary (e.g. to use Ollama instead):
-
-   ```sh
-   QMD_EMBED_BACKEND=api ./qmd-go embed
-   ```
+```sh
+go test -tags fts5 ./...
+./qmd collection add . --name test
+./qmd update
+./qmd embed    # requires an OpenAI-compatible embedding endpoint (e.g. Ollama)
+./qmd vsearch "some query"
+```
 
 ## Usage
 
@@ -441,64 +411,14 @@ path. The server and the CLI use the same resolution.
 - **content_vectors** / **embedding_blobs** – Chunk embeddings for vector search
 - Config (collections, context, `db_path`, `embed_model`, `snippet_centering`) – YAML in `<index>.yml` (or per `--index`)
 
-## Embedding backends
+## Embedding backend
 
-**Default (no build tag):** Embeddings use Ollama or any OpenAI-compatible API. Default model: `nomic-embed-text`. Set `OLLAMA_HOST` and optionally `QMD_EMBED_MODEL`.
-
-**GGUF build (`-tags gguf`):** When built with GGUF support, the default is a local GGUF embedding model (Nomic Embed Text v1.5). go-llama.cpp uses the **ggerganov/llama.cpp** submodule by default, which may lack support for embedding architectures like `nomic-bert`. To use local GGUF embeddings **without Ollama**, switch the submodule to **ggml-org/llama.cpp** (has nomic_bert and other embed architectures):
+Embeddings use an OpenAI-compatible API (including Ollama). Default model: `nomic-embed-text`.
 
 ```sh
-make deps-gguf              # once
-make update-llama-cpp-ggml  # point llama.cpp submodule at ggml-org, rebuild libbinding.a
-make build-gguf
+ollama pull nomic-embed-text
+qmd embed
 ```
-
-If you prefer to keep using the API (Ollama/OpenAI) for embeddings even with a GGUF build, set:
-
-```sh
-QMD_EMBED_BACKEND=api ./qmd embed
-```
-
-To build with GGUF support, qmd supports two methods. **Purego (no CGO) is recommended**: no C compiler or CGO required for the Go binary; only the shared library is built with CMake. At runtime the binary tries purego first, then falls back to CGO if the library is not found.
-
-   **Method 1: Purego (no CGO)** — recommended; no CGO for the Go build; cross-compile the Go binary and build the shared library on the target (or ship the lib with the binary):
-   ```sh
-   make deps-purego  # clone llama.cpp into llama-go/ (once)
-   make build-purego # build shared library (libllama_go.so / .dll / .dylib in llama-go/build/)
-   make build-gguf   # build qmd with -tags gguf,fts5 (loads lib at runtime via purego)
-   ```
-   Set `LLAMA_GO_LIB` to the path of the shared library if it is not in the default location (`llama-go/build/` next to the repo).
-
-   **Method 2: CGO (go-llama.cpp)** — fallback if the purego library is not available:
-   ```sh
-   make deps-gguf   # clone go-llama.cpp + submodules, build libbinding.a (once)
-   make build-gguf  # add replace in go.mod and build qmd with -tags gguf,fts5
-   ```
-   The CGO method compiles go-llama.cpp's binding into the binary; CGO and a C/C++ toolchain are required.
-
-2. **GGUF models (Tobi's setup)** — the reference TypeScript/Bun qmd uses three local GGUF models (auto-downloaded from Hugging Face into `~/.cache/qmd/models/`):
-
-   | Model | Purpose | Size | Hugging Face spec |
-   |-------|---------|------|-------------------|
-   | embeddinggemma-300M-Q8_0 | Vector embeddings | ~300 MB | `ggml-org/embeddinggemma-300M-GGUF:embeddinggemma-300M-Q8_0.gguf` |
-   | qwen3-reranker-0.6b-q8_0 | Re-ranking | ~640 MB | `ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF` (reranker not yet in Go build) |
-   | qmd-query-expansion-1.7B-q4_k_m | Query expansion (fine-tuned) | ~1.1 GB | `tobil/qmd-query-expansion-1.7B-gguf:qmd-query-expansion-1.7B-q4_k_m.gguf` (query expansion not yet in Go build) |
-
-   The **Go port** currently uses only the **embedding** model (default: EmbeddingGemma). Reranker and query expansion are not yet implemented in the Go CLI.
-
-3. **Model spec** (optional; GGUF build default: EmbeddingGemma 300M) for `QMD_EMBED_MODEL` when using GGUF:
-   - **Default (Tobi-aligned):** `ggml-org/embeddinggemma-300M-GGUF:embeddinggemma-300M-Q8_0.gguf`
-   - **Local path:** `/path/to/model-Q8_0.gguf`
-   - **Nomic (BERT-based):** `nomic-ai/nomic-embed-text-v1.5-GGUF:nomic-embed-text-v1.5.Q8_0.gguf`
-
-   The first time you use a Hugging Face spec, the file is downloaded to `~/.cache/qmd/models` (or `QMD_MODEL_CACHE`). EmbeddingGemma uses the `gemma-embedding` architecture; use `make update-llama-cpp-ggml` so the llama.cpp submodule supports it (and nomic_bert if you switch to Nomic).
-
-**Troubleshooting:** If you get "failed to load model" or "unknown model architecture: 'nomic-bert'" (or similar):
-
-- **Try the default build first:** The go-llama.cpp submodule may already support your model. Run `make deps-gguf && make build-gguf` and test.
-- **Update llama.cpp (may fail):** Run `make update-llama-cpp` to use a newer ggerganov/llama.cpp. If that fails with compilation errors, go-llama.cpp's binding.cpp is incompatible with that version.
-- **Use ggml-org (experimental, may fail):** Run `make update-llama-cpp-ggml` to switch to ggml-org/llama.cpp. **Warning:** This often fails due to API incompatibilities (`load_binding_model` or `llama_binding_state` errors). If it fails, use the API backend instead.
-- **Use the API backend:** Run Ollama, `ollama pull nomic-embed-text`, then `QMD_EMBED_BACKEND=api ./qmd embed`.
 
 ## Environment Variables
 
@@ -509,13 +429,9 @@ To build with GGUF support, qmd supports two methods. **Purego (no CGO) is recom
 | `QMD_SERVER_CONFIG` | `<configdir>/CONFIG.yml` | Server config path, when `--server-config` is not given |
 | `XDG_CACHE_HOME` | `~/.cache` | Fallback cache directory for index SQLite files |
 | `INDEX_PATH` | (derived) | Legacy override for a single index DB path |
-| `OLLAMA_HOST` | `http://localhost:11434/v1` | Ollama API base for embed (API backend only) |
-| `QMD_EMBED_MODEL` | API: `nomic-embed-text`; GGUF build: EmbeddingGemma 300M (HF) | Seed for a new index; `embed_model` in the index file wins |
-| `QMD_EMBED_BACKEND` | GGUF build: `gguf`; API build: (none) | `gguf` = use local GGUF; `api` = use Ollama/OpenAI (e.g. when using gguf binary but want API) |
-| `QMD_MODEL_CACHE` | `~/.cache/qmd/models` | Directory for downloaded GGUF models |
-| `LLAMA_GO_LIB` | (auto-detected) | Path to `libllama_go.so` / `llama_go.dll` / `libllama_go.dylib` (purego method) |
-
-For OpenAI-compatible APIs, set your provider’s base URL and API key (e.g. `OPENAI_API_BASE`, `OPENAI_API_KEY`); the Go CLI uses the same env names as typical OpenAI clients where applicable.
+| `OLLAMA_HOST` | `http://localhost:11434/v1` | Base URL for the embedding API |
+| `QMD_EMBED_MODEL` | `nomic-embed-text` | Seed for a new index; `embed_model` in the index file wins |
+| `OPENAI_API_KEY` | (empty) | API key for OpenAI-compatible endpoints that require auth |
 
 ## License
 
