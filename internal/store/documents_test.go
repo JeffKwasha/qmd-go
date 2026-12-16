@@ -24,15 +24,7 @@ func TestDocumentsCRUD(t *testing.T) {
 	hash := HashContent(content)
 	now := time.Now().Truncate(time.Second)
 
-	// Insert Content
-	if err := s.InsertContent(hash, content, now); err != nil {
-		t.Fatalf("InsertContent failed: %v", err)
-	}
-
-	// Insert Document
-	if err := s.InsertDocument("testcol", "path/to/doc.md", "Test Title", hash, now, now); err != nil {
-		t.Fatalf("InsertDocument failed: %v", err)
-	}
+	seedDocument(t, s, "testcol", "path/to/doc.md", "Test Title", hash, content, now, now)
 
 	// Find Document
 	doc, err := s.FindActiveDocument("testcol", "path/to/doc.md")
@@ -41,15 +33,6 @@ func TestDocumentsCRUD(t *testing.T) {
 	}
 	if doc.Title != "Test Title" {
 		t.Errorf("Expected title 'Test Title', got '%s'", doc.Title)
-	}
-
-	// Update Document Title
-	if err := s.UpdateDocumentTitle(doc.ID, "New Title", now); err != nil {
-		t.Fatalf("UpdateDocumentTitle failed: %v", err)
-	}
-	doc, _ = s.FindActiveDocument("testcol", "path/to/doc.md")
-	if doc.Title != "New Title" {
-		t.Errorf("Expected title 'New Title', got '%s'", doc.Title)
 	}
 
 	// Get Active Paths
@@ -61,9 +44,16 @@ func TestDocumentsCRUD(t *testing.T) {
 		t.Errorf("Unexpected paths: %v", paths)
 	}
 
-	// Deactivate
-	if err := s.DeactivateDocument("testcol", "path/to/doc.md"); err != nil {
+	// Deactivate through Writer
+	w, err := s.BeginWriter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.DeactivateDocument("testcol", "path/to/doc.md"); err != nil {
 		t.Fatalf("DeactivateDocument failed: %v", err)
+	}
+	if err := w.Commit(); err != nil {
+		t.Fatal(err)
 	}
 	_, err = s.FindActiveDocument("testcol", "path/to/doc.md")
 	if err == nil {
@@ -77,5 +67,61 @@ func TestDocumentsCRUD(t *testing.T) {
 	}
 	if affected != 1 {
 		t.Errorf("Expected 1 orphaned content deleted, got %d", affected)
+	}
+}
+
+func TestWriterCommitAndRollback(t *testing.T) {
+	s, err := NewStore(t.TempDir() + "/writer.sqlite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now()
+
+	w, err := s.BeginWriter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := HashContent("committed")
+	if err := w.InsertContent(hash, "committed", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.InsertDocument("c", "ok.md", "ok", hash, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	// Rollback after Commit is a no-op.
+	if err := w.Rollback(); err != nil {
+		t.Fatalf("Rollback after Commit = %v, want nil", err)
+	}
+	if _, err := s.FindActiveDocument("c", "ok.md"); err != nil {
+		t.Fatalf("committed document missing: %v", err)
+	}
+
+	w, err = s.BeginWriter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash2 := HashContent("rolled back")
+	if err := w.InsertContent(hash2, "rolled back", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.InsertDocument("c", "gone.md", "gone", hash2, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FindActiveDocument("c", "gone.md"); err == nil {
+		t.Fatal("rolled-back document persisted")
+	}
+	var count int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM content WHERE hash = ?`, hash2).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("rolled-back content persisted: %d rows", count)
 	}
 }

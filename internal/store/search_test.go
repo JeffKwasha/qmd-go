@@ -23,13 +23,11 @@ func TestSearchFTS(t *testing.T) {
 	now := time.Now()
 	content := "This is a test document about bananas."
 	hash := HashContent(content)
-	s.InsertContent(hash, content, now)
-	s.InsertDocument("testcol", "banana.md", "Banana Doc", hash, now, now)
+	seedDocument(t, s, "testcol", "banana.md", "Banana Doc", hash, content, now, now)
 
 	content2 := "This is another document about apples."
 	hash2 := HashContent(content2)
-	s.InsertContent(hash2, content2, now)
-	s.InsertDocument("testcol", "apple.md", "Apple Doc", hash2, now, now)
+	seedDocument(t, s, "testcol", "apple.md", "Apple Doc", hash2, content2, now, now)
 
 	// Search for "banana"
 	results, err := s.SearchFTS("banana", 10, "")
@@ -98,13 +96,7 @@ func TestSearchFTSPunctuationTerms(t *testing.T) {
 		"sub.md":     "unrelated content",
 	}
 	for path, body := range docs {
-		hash := HashContent(body)
-		if err := s.InsertContent(hash, body, now); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.InsertDocument("testcol", path, path, hash, now, now); err != nil {
-			t.Fatal(err)
-		}
+		seedDocument(t, s, "testcol", path, path, HashContent(body), body, now, now)
 	}
 
 	cases := []struct {
