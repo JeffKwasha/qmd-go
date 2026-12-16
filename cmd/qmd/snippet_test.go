@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestQueryTermsLongestFirst(t *testing.T) {
@@ -60,5 +61,22 @@ func TestCenteredSnippetHeadWhenNoAnchor(t *testing.T) {
 	text, line := centeredSnippet(body, 0, 100)
 	if line != 1 || len(text) == 0 || !strings.HasSuffix(text, "…") {
 		t.Errorf("head fallback = %q (line %d)", text, line)
+	}
+}
+
+func TestCenteredSnippetRuneBoundaries(t *testing.T) {
+	body := strings.Repeat("日本語のテキストと絵文字😀🚀✅", 80)
+	for _, maxLen := range []int{200, 51, 17, 5} {
+		anchor := strings.Index(body, "絵文字")
+		text, line := centeredSnippet(body, anchor, maxLen)
+		if !utf8.ValidString(text) {
+			t.Fatalf("maxLen=%d produced invalid UTF-8: %q", maxLen, text)
+		}
+		if line < 1 {
+			t.Fatalf("maxLen=%d line = %d", maxLen, line)
+		}
+		if maxLen >= len("絵文字") && !strings.Contains(text, "絵文字") {
+			t.Fatalf("maxLen=%d excerpt lost the anchor: %q", maxLen, text)
+		}
 	}
 }
