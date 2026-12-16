@@ -318,19 +318,13 @@ func runVectors(sources []indexSource, query string, limit int, minScore float64
 			errs = append(errs, fmt.Errorf("index %q: %w", src.Name, err))
 			continue
 		}
-		// One document may contribute several chunks; the best-placed chunk is
-		// the document's rank, so the same file cannot fill the answer or add
-		// its rank twice in the fusion.
-		seen := make(map[string]bool, len(results))
+		// SearchVectorsBrute already collapses chunks to the best chunk per
+		// document (up to limit documents); minScore filters the returned list.
 		list := make([]fusedHit, 0, len(results))
 		for _, r := range results {
-			if r.Score < minScore || seen[r.Filepath] {
+			if r.Score < minScore {
 				continue
 			}
-			if collection != "" && !strings.HasPrefix(r.DisplayPath, collection+"/") {
-				continue
-			}
-			seen[r.Filepath] = true
 			list = append(list, vecHit(src, r, query))
 		}
 		lists = append(lists, list)

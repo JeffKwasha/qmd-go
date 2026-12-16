@@ -45,6 +45,10 @@ var searchCmd = &cobra.Command{
 		if (format == "json" || format == "files") && limit == 5 {
 			limit = 20
 		}
+		if limit <= 0 {
+			fmt.Println("No results found.")
+			return
+		}
 
 		sources, err := resolveSources()
 		if err != nil {
