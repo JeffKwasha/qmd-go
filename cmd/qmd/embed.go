@@ -147,13 +147,9 @@ func embedIndex(name string, force bool, modelOverride string) error {
 	if err != nil {
 		return err
 	}
-	backend := os.Getenv("QMD_EMBED_BACKEND")
+	backend := os.Getenv("OLLAMA_HOST")
 	if backend == "" {
-		if llm.GGUFEnabled() {
-			backend = "gguf (default)"
-		} else {
-			backend = "api (default)"
-		}
+		backend = "http://localhost:11434/v1 (default)"
 	}
 
 	var totalChunks int

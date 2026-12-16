@@ -18,15 +18,11 @@ const version = "1.0.0"
 // --version` and `qmd version` print it, because the CLI's file formats change
 // between builds and an installed binary is not visibly one version or another.
 func versionString() string {
-	backend := "API backend only (Ollama/OpenAI)"
-	if llm.GGUFEnabled() {
-		backend = "GGUF support enabled"
-	}
 	// Commit time first: a person comparing two builds wants to know which is
 	// newer, and a hash does not say that. The hash follows for cross-reference.
-	stamp := backend
+	stamp := "API backend (Ollama/OpenAI-compatible)"
 	if rev, when := buildIdentity(); rev != "" {
-		stamp = when.Format("2006-01-02 15:04Z") + " (" + rev + "), " + backend
+		stamp = when.Format("2006-01-02 15:04Z") + " (" + rev + "), " + stamp
 	}
 	return fmt.Sprintf("qmd version %s\nBuild: %s\nDefault embed model: %s\n",
 		version, stamp, llm.DefaultEmbedModel())

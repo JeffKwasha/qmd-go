@@ -101,8 +101,7 @@ QMD_BENCH_DATA=~/wrk/benchmarks/longmemeval/longmemeval_s_cleaned.json \
 
 Optional vector arm: start the embedding endpoint (e.g.
 `systemctl --user start llama-swap.service`), set
-`OLLAMA_HOST=http://localhost:8123/v1 QMD_EMBED_BACKEND=api
-QMD_EMBED_MODEL=<model>`, and re-run with `QMD_BENCH_VECTORS=1`.
+`OLLAMA_HOST=http://localhost:8123/v1 QMD_EMBED_MODEL=<model>`, and re-run with `QMD_BENCH_VECTORS=1`.
 
 ## 7. Publishing a run
 

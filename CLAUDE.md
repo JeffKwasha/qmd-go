@@ -145,7 +145,7 @@ go test -tags fts5 ./...
 ## Architecture
 
 - SQLite FTS5 for full-text search (BM25)
-- Embeddings stored in SQLite (embedding_blobs); generated via Ollama/OpenAI-compatible API or GGUF (build with -tags gguf; Hugging Face auto-download in internal/huggingface)
+- Embeddings stored in SQLite (embedding_blobs); generated via an OpenAI-compatible embedding API (including Ollama)
 - Reciprocal Rank Fusion (RRF) for combining BM25 and vector results
 - Token-based chunking: 800 tokens/chunk with 15% overlap (character-based in Go)
 
