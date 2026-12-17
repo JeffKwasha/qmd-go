@@ -1,11 +1,11 @@
 ---
 name: qmd
-description: Search personal markdown knowledge bases, notes, meeting transcripts, and documentation using QMD - a local hybrid search engine. Combines BM25 keyword search, vector semantic search, and LLM re-ranking. Use when users ask to search notes, find documents, look up information in their knowledge base, retrieve meeting notes, or search documentation. Triggers on "search markdown files", "search my notes", "find in docs", "look up", "what did I write about", "meeting notes about".
+description: Search personal markdown knowledge bases, notes, meeting transcripts, and documentation using QMD - a local hybrid search engine. Combines BM25 keyword search, vector semantic search, and optional external cross-encoder reranking. Use when users ask to search notes, find documents, look up information in their knowledge base, retrieve meeting notes, or search documentation. Triggers on "search markdown files", "search my notes", "find in docs", "look up", "what did I write about", "meeting notes about".
 license: MIT
 compatibility: Requires qmd CLI or MCP server. Install via `go install ./cmd/qmd@latest` or build from source.
 metadata:
   author: tobi
-  version: "1.1.1"
+  version: "1.5.0"
 allowed-tools: Bash(qmd:*), mcp__qmd__*
 ---
 
@@ -43,7 +43,7 @@ qmd search "your query"
 # Semantic vector search (finds conceptually similar content)
 qmd vsearch "your query"
 
-# Hybrid search with re-ranking (best quality)
+# Hybrid search with optional external reranking (best quality)
 qmd query "your query"
 ```
 

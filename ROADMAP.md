@@ -4,6 +4,12 @@ Forward-looking work items. Design docs under `docs/` describe the current
 system; this file tracks what comes next. GitHub Issues are disabled on this
 repository, so items live here until they are completed or split into PRs.
 
+## Release sequence
+
+**1.5.0** is the public feature release: MCP HTTP/federation, federated memory,
+optional external rerank, accuracy fixes, and the API-only embedding backend.
+**2.0** is reserved for the full codebase design/rework pass below.
+
 ## Design and simplification (first)
 
 - **High-level design and simplification pass:** before hardening or security

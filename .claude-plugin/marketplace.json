@@ -9,7 +9,7 @@
 			"name": "qmd",
 			"source": "./",
 			"description": "Search and retrieve documents from local markdown files (Go port of tobi/qmd).",
-			"version": "0.1.0",
+			"version": "1.5.0",
 			"author": {
 				"name": "ba0f3",
 				"email": "me@huy.im"
