@@ -259,6 +259,8 @@ GGUF support did not shrink the binary because that backend was compiled only wi
 `-tags gguf` and was never part of the default build; the remaining size is Go runtime +
 embedded SQLite/CGO.
 
+Future work is tracked in [ROADMAP.md](ROADMAP.md).
+
 ### Quick sanity check
 
 ```sh
