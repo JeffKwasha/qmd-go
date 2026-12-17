@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -627,5 +628,225 @@ func TestRunVectorsAnchorsCenteredSnippets(t *testing.T) {
 	}
 	if row.StartLine < 900 {
 		t.Errorf("start line = %d, want the anchor's line", row.StartLine)
+	}
+}
+
+func TestRerankTopN(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		val  string
+		want int
+	}{
+		{"unset", "", 20},
+		{"valid", "5", 5},
+		{"invalid", "abc", 20},
+		{"zero", "0", 20},
+		{"negative", "-3", 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("QMD_RERANK_TOPN", tc.val)
+			if got := rerankTopN(); got != tc.want {
+				t.Errorf("rerankTopN(%q) = %d, want %d", tc.val, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRerankHitsOrdersTopNAndTruncatesBodies(t *testing.T) {
+	var gotReq struct {
+		Model     string   `json:"model"`
+		Query     string   `json:"query"`
+		Documents []string `json:"documents"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/rerank" {
+			http.NotFound(w, r)
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&gotReq); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		// Deliberately unsorted, with a duplicate and an out-of-range index.
+		_, _ = w.Write([]byte(`{"results":[
+			{"index":2,"relevance_score":0.9},
+			{"index":0,"relevance_score":0.5},
+			{"index":99,"relevance_score":1.0},
+			{"index":2,"relevance_score":0.8}
+		]}`))
+	}))
+	defer srv.Close()
+	t.Setenv("OLLAMA_HOST", srv.URL+"/v1")
+
+	hits := []fusedHit{
+		{Filepath: "a.md", Body: strings.Repeat("x", 5000)},
+		{Filepath: "b.md", Body: "bbb"},
+		{Filepath: "c.md", Body: "ccc"},
+		{Filepath: "d.md", Body: "ddd"},
+	}
+	out, err := rerankHits("rerank-model", "the query", hits, 3)
+	if err != nil {
+		t.Fatalf("rerankHits: %v", err)
+	}
+	if gotReq.Model != "rerank-model" || gotReq.Query != "the query" {
+		t.Errorf("payload = %+v", gotReq)
+	}
+	if len(gotReq.Documents) != 3 || len(gotReq.Documents[0]) != 4000 ||
+		gotReq.Documents[1] != "bbb" || gotReq.Documents[2] != "ccc" {
+		t.Errorf("documents sent to reranker = %d docs, first len %d", len(gotReq.Documents), len(gotReq.Documents[0]))
+	}
+	want := []string{"c.md", "a.md", "b.md", "d.md"}
+	if len(out) != len(want) {
+		t.Fatalf("got %d hits, want %d: %+v", len(out), len(want), out)
+	}
+	for i, h := range out {
+		if h.Filepath != want[i] {
+			t.Errorf("hit %d = %q, want %q", i, h.Filepath, want[i])
+		}
+	}
+}
+
+func TestRerankHitsReturnsErrorOnBackendFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "reranker down", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	t.Setenv("OLLAMA_HOST", srv.URL)
+
+	hits := []fusedHit{{Filepath: "a.md", Body: "a"}, {Filepath: "b.md", Body: "b"}}
+	if _, err := rerankHits("m", "q", hits, 2); err == nil || !strings.Contains(err.Error(), "HTTP 503") {
+		t.Fatalf("rerankHits error = %v, want HTTP 503", err)
+	}
+}
+
+func TestRunHybridReranksAndFallsBack(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("QMD_CONFIG_DIR", dir)
+	docs := []struct {
+		collection, path string
+		vec              []float32
+	}{
+		{"c", "a.md", []float32{1, 0}},
+		{"c", "b.md", []float32{0.8, 0.6}},
+	}
+	src := vectorIndex(t, dir, "v", docs)
+
+	rerankFails := false
+	rerankCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/embeddings":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"embedding":[1,0]}]}`))
+		case "/rerank":
+			rerankCalls++
+			if rerankFails {
+				http.Error(w, "reranker down", http.StatusServiceUnavailable)
+				return
+			}
+			var req struct {
+				Model     string   `json:"model"`
+				Query     string   `json:"query"`
+				Documents []string `json:"documents"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if req.Model != "rerank-model" || len(req.Documents) != 2 {
+				http.Error(w, "bad rerank request", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"results":[{"index":1,"relevance_score":0.9},{"index":0,"relevance_score":0.1}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("OLLAMA_HOST", srv.URL)
+	t.Setenv("QMD_RERANK_MODEL", "rerank-model")
+	t.Setenv("QMD_RERANK_TOPN", "20")
+
+	hits, err := runHybrid([]indexSource{src}, "query", 5, "", 0)
+	if err != nil {
+		t.Fatalf("runHybrid: %v", err)
+	}
+	if len(hits) != 2 || hits[0].Filepath != "qmd://c/b.md" || hits[1].Filepath != "qmd://c/a.md" {
+		t.Fatalf("reranked order = %+v, want qmd://c/b.md then qmd://c/a.md", hits)
+	}
+	if rerankCalls != 1 {
+		t.Errorf("rerank calls = %d, want 1", rerankCalls)
+	}
+
+	rerankFails = true
+	hits, err = runHybrid([]indexSource{src}, "query", 5, "", 0)
+	if err != nil {
+		t.Fatalf("runHybrid with dead reranker: %v", err)
+	}
+	if len(hits) != 2 || hits[0].Filepath != "qmd://c/a.md" || hits[1].Filepath != "qmd://c/b.md" {
+		t.Fatalf("fallback order = %+v, want original qmd://c/a.md then qmd://c/b.md", hits)
+	}
+	if rerankCalls != 2 {
+		t.Errorf("rerank calls = %d, want 2", rerankCalls)
+	}
+}
+
+func TestNamedSourcesDefaultsAndOrders(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("QMD_CONFIG_DIR", dir)
+	makeIndex := func(name string) {
+		db := filepath.Join(dir, name+".sqlite")
+		yml := "db_path: " + db + "\ncollections: {}\n"
+		if err := os.WriteFile(filepath.Join(dir, name+".yml"), []byte(yml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := store.NewStore(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"index", "beta", "alpha"} {
+		makeIndex(name)
+	}
+
+	defaults, err := namedSources(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(defaults) != 1 || defaults[0].Name != "index" {
+		t.Fatalf("namedSources(nil) = %v, want default index only", defaults)
+	}
+	closeSources(defaults)
+
+	ordered, err := namedSources([]string{"beta", "alpha"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ordered) != 2 || ordered[0].Name != "beta" || ordered[1].Name != "alpha" {
+		t.Fatalf("namedSources order = %v, want [beta alpha]", ordered)
+	}
+	closeSources(ordered)
+
+	if _, err := namedSources([]string{"missing"}); err == nil {
+		t.Fatal("missing named index reported success")
+	}
+}
+
+func TestIndexPrefixNarrowsKnownIndex(t *testing.T) {
+	sources := []indexSource{{Name: "alpha"}, {Name: "beta"}}
+	got, rest := indexPrefix(sources, "beta:qmd://beta/report.md")
+	if len(got) != 1 || got[0].Name != "beta" || rest != "qmd://beta/report.md" {
+		t.Fatalf("indexPrefix = %v %q, want [beta] qmd://beta/report.md", got, rest)
+	}
+	for _, input := range []string{"qmd://beta/report.md", ":qmd://beta/report.md", "unknown:qmd://beta/report.md"} {
+		got, rest := indexPrefix(sources, input)
+		if len(got) != len(sources) || rest != input {
+			t.Errorf("indexPrefix(%q) = %v %q, want unchanged", input, got, rest)
+		}
 	}
 }
