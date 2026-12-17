@@ -18,12 +18,9 @@ repository, so items live here until they are completed or split into PRs.
 
 ## CI and release
 
-- Release workflow cannot produce working binaries: `CGO_ENABLED=0` builds the
-  `mattn/go-sqlite3` stub (fails when opening the database), and the matrix’s
-  `goos`/`goarch` are never exported to `GOOS`/`GOARCH`. Decide between native
-  cgo runners per platform and a pure-Go SQLite driver.
 - GitHub Actions has no recorded runs on the repository; verify workflow
-  triggers/settings so CI actually gates changes.
+  triggers/settings so CI actually gates changes. The release workflow uses
+  native cgo runners and needs an actual run to validate its artifacts.
 
 ## Operational follow-ups
 
