@@ -27,6 +27,15 @@ git worktree remove .worktrees/<name>
 - Never modify the SQLite database directly.
 - Write out example commands for the user to run manually.
 
+## Development
+
+```sh
+make build                        # stripped qmd binary (FTS5)
+make build-unstripped             # keeps debug/profiler symbols
+go test -tags fts5 ./...
+go build -tags fts5 ./...
+```
+
 ## Indexes
 
 - Each index is `<index>.yml` plus a SQLite file: `db_path` from the yml, else

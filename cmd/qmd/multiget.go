@@ -26,18 +26,7 @@ var multiGetCmd = &cobra.Command{
 		if maxBytes <= 0 {
 			maxBytes = defaultMultiGetMaxBytes
 		}
-		format := "cli"
-		if ok, _ := cmd.Flags().GetBool("json"); ok {
-			format = "json"
-		} else if ok, _ := cmd.Flags().GetBool("csv"); ok {
-			format = "csv"
-		} else if ok, _ := cmd.Flags().GetBool("md"); ok {
-			format = "md"
-		} else if ok, _ := cmd.Flags().GetBool("xml"); ok {
-			format = "xml"
-		} else if ok, _ := cmd.Flags().GetBool("files"); ok {
-			format = "files"
-		}
+		format := getFormatFlag(cmd)
 
 		initRoot()
 		sources, err := resolveSources()
@@ -47,18 +36,8 @@ var multiGetCmd = &cobra.Command{
 		}
 		defer closeSources(sources)
 
-		var docs []docForMultiGet
 		federated := len(sources) > 1
-		if strings.Contains(pattern, ",") && !strings.Contains(pattern, "*") && !strings.Contains(pattern, "?") {
-			// Each name decides its own index; narrowing the whole pattern would
-			// drop every name that belongs elsewhere.
-			docs = multiGetByList(sources, strings.Split(pattern, ","), maxLines, maxBytes)
-		} else {
-			narrowed, globPattern := indexPrefix(sources, pattern)
-			for _, src := range narrowed {
-				docs = append(docs, multiGetByGlob(src, globPattern, maxLines, maxBytes)...)
-			}
-		}
+		docs := multiGetDocs(sources, pattern, maxLines, maxBytes)
 		if !federated {
 			for i := range docs {
 				docs[i].Index = ""
@@ -300,10 +279,6 @@ func multiGetByGlob(src indexSource, pattern string, maxLines, maxBytes int) []d
 func init() {
 	multiGetCmd.Flags().IntP("l", "l", 0, "Maximum lines per file")
 	multiGetCmd.Flags().Int("max-bytes", defaultMultiGetMaxBytes, "Skip files larger than N bytes")
-	multiGetCmd.Flags().Bool("json", false, "JSON output")
-	multiGetCmd.Flags().Bool("csv", false, "CSV output")
-	multiGetCmd.Flags().Bool("md", false, "Markdown output")
-	multiGetCmd.Flags().Bool("xml", false, "XML output")
-	multiGetCmd.Flags().Bool("files", false, "Output file paths only")
+	addOutputFlags(multiGetCmd, "Output file paths only")
 	rootCmd.AddCommand(multiGetCmd)
 }

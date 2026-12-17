@@ -329,10 +329,7 @@ func embedIndex(name string, force bool, modelOverride string) error {
 			fmt.Printf("Index %q: nothing to embed\n", name)
 			return recordModel()
 		}
-		c, err := llm.NewEmbedClient(model)
-		if err != nil {
-			return err
-		}
+		c := llm.NewEmbedClient(model)
 		if _, err := c.Embed("qmd embed probe"); err != nil {
 			return fmt.Errorf("backend did not answer, so the existing vectors were kept: %w", err)
 		}
@@ -363,11 +360,7 @@ func embedIndex(name string, force bool, modelOverride string) error {
 			fmt.Printf("Index %q: nothing to embed\n", name)
 			return recordModel()
 		}
-		c, err := llm.NewEmbedClient(model)
-		if err != nil {
-			return err
-		}
-		client = c
+		client = llm.NewEmbedClient(model)
 	}
 	backend := os.Getenv("OLLAMA_HOST")
 	if backend == "" {

@@ -293,14 +293,7 @@ type vsearchArgs struct {
 
 func vsearchTool(sources []indexSource) func(context.Context, *mcp.CallToolRequest, vsearchArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args vsearchArgs) (*mcp.CallToolResult, any, error) {
-		hasAny := false
-		for _, src := range sources {
-			if src.hasVectors() {
-				hasAny = true
-				break
-			}
-		}
-		if !hasAny {
+		if !anyHasVectors(sources) {
 			return toolError("Vector index not found. Run 'qmd embed' first to create embeddings.")
 		}
 		limit := resultLimit(args.Limit, 10)
@@ -322,11 +315,7 @@ type queryArgs struct {
 func queryTool(sources []indexSource) func(context.Context, *mcp.CallToolRequest, queryArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args queryArgs) (*mcp.CallToolResult, any, error) {
 		limit := resultLimit(args.Limit, 10)
-		fetchLimit := limit * 4
-		if fetchLimit < 20 {
-			fetchLimit = 20
-		}
-		hits, err := runHybrid(sources, args.Query, fetchLimit, args.Collection, args.MinScore)
+		hits, err := runHybrid(sources, args.Query, hybridFetchLimit(limit), args.Collection, args.MinScore)
 		if err != nil {
 			return toolError("Search failed: " + err.Error())
 		}
@@ -343,15 +332,8 @@ type getArgs struct {
 
 func getTool(sources []indexSource) func(context.Context, *mcp.CallToolRequest, getArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args getArgs) (*mcp.CallToolResult, any, error) {
-		input := args.File
-		fromLine := args.FromLine
+		input, fromLine := splitLineSuffix(args.File, args.FromLine)
 		maxLines := args.MaxLines
-		if idx := strings.LastIndex(input, ":"); idx >= 0 && fromLine == 0 {
-			if n, err := strconv.Atoi(input[idx+1:]); err == nil {
-				fromLine = n
-				input = input[:idx]
-			}
-		}
 		narrowed, input := indexPrefix(sources, input)
 		src, collection, path, ok := findDoc(narrowed, input)
 		if !ok {
@@ -390,14 +372,7 @@ func multiGetTool(sources []indexSource) func(context.Context, *mcp.CallToolRequ
 		if maxBytes <= 0 {
 			maxBytes = mcpDefaultMultiGetMax
 		}
-		var docs []docForMultiGet
-		if strings.Contains(args.Pattern, ",") && !strings.Contains(args.Pattern, "*") && !strings.Contains(args.Pattern, "?") {
-			docs = multiGetByList(sources, strings.Split(args.Pattern, ","), args.MaxLines, maxBytes)
-		} else {
-			for _, src := range sources {
-				docs = append(docs, multiGetByGlob(src, args.Pattern, args.MaxLines, maxBytes)...)
-			}
-		}
+		docs := multiGetDocs(sources, args.Pattern, args.MaxLines, maxBytes)
 		if !fused(sources) {
 			for i := range docs {
 				docs[i].Index = ""

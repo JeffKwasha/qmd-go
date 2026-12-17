@@ -383,10 +383,7 @@ func embedAll(st *store.Store, onProgress func(done, total int)) error {
 	if model == "" {
 		model = llm.DefaultEmbedModel()
 	}
-	client, err := llm.NewEmbedClient(model)
-	if err != nil {
-		return err
-	}
+	client := llm.NewEmbedClient(model)
 	type benchDoc struct {
 		hash      string
 		positions []int

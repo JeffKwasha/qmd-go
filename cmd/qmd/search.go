@@ -15,37 +15,15 @@ var searchCmd = &cobra.Command{
 	Run: func(cmd *cobra.Command, args []string) {
 		initRoot()
 		query := strings.Join(args, " ")
-		limit, _ := cmd.Flags().GetInt("n")
-		collection, _ := cmd.Flags().GetString("collection")
+		flags := parseSearchFlags(cmd)
 		all, _ := cmd.Flags().GetBool("all")
-		minScore, _ := cmd.Flags().GetFloat64("min-score")
-		full, _ := cmd.Flags().GetBool("full")
-		lineNumbers, _ := cmd.Flags().GetBool("line-numbers")
-		format, _ := cmd.Flags().GetString("format")
-		useJSON, _ := cmd.Flags().GetBool("json")
-		useCSV, _ := cmd.Flags().GetBool("csv")
-		useMD, _ := cmd.Flags().GetBool("md")
-		useXML, _ := cmd.Flags().GetBool("xml")
-		useFiles, _ := cmd.Flags().GetBool("files")
-		if useJSON {
-			format = "json"
-		} else if useCSV {
-			format = "csv"
-		} else if useMD {
-			format = "md"
-		} else if useXML {
-			format = "xml"
-		} else if useFiles {
-			format = "files"
+		if all && flags.limit == 5 {
+			flags.limit = 100000
 		}
-
-		if all && limit == 5 {
-			limit = 100000
+		if (flags.format == "json" || flags.format == "files") && flags.limit == 5 {
+			flags.limit = 20
 		}
-		if (format == "json" || format == "files") && limit == 5 {
-			limit = 20
-		}
-		if limit <= 0 {
+		if flags.limit <= 0 {
 			fmt.Println("No results found.")
 			return
 		}
@@ -57,39 +35,19 @@ var searchCmd = &cobra.Command{
 		}
 		defer closeSources(sources)
 
-		hits, err := runFTS(sources, query, limit, collection, minScore)
+		hits, err := runFTS(sources, query, flags.limit, flags.collection, flags.minScore)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Search failed: %v\n", err)
 			os.Exit(1)
 		}
-		if len(hits) > limit {
-			hits = hits[:limit]
-		}
-		rows := make([]SearchOutputRow, 0, len(hits))
-		for _, h := range hits {
-			rows = append(rows, rowFromHit(h, full, len(sources) > 1))
-		}
-
-		if len(rows) == 0 {
+		if !writeSearchHits(hits, flags.limit, flags, len(sources) > 1) {
 			fmt.Println("No results found.")
-			return
 		}
-		WriteSearchOutput(rows, format, full, lineNumbers)
 	},
 }
 
 func init() {
-	searchCmd.Flags().IntP("n", "n", 5, "Number of results")
-	searchCmd.Flags().StringP("collection", "c", "", "Restrict to collection")
+	addSearchFlags(searchCmd, 0)
 	searchCmd.Flags().Bool("all", false, "Return all matches (use with --min-score)")
-	searchCmd.Flags().Float64("min-score", 0, "Minimum score threshold")
-	searchCmd.Flags().Bool("full", false, "Show full document content")
-	searchCmd.Flags().Bool("line-numbers", false, "Add line numbers")
-	searchCmd.Flags().String("format", "cli", "Output: cli, json, csv, md, xml, files")
-	searchCmd.Flags().Bool("json", false, "JSON output (short for --format=json)")
-	searchCmd.Flags().Bool("csv", false, "CSV output")
-	searchCmd.Flags().Bool("md", false, "Markdown output")
-	searchCmd.Flags().Bool("xml", false, "XML output")
-	searchCmd.Flags().Bool("files", false, "Output docid,score,filepath,context")
 	rootCmd.AddCommand(searchCmd)
 }
