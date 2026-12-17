@@ -1,5 +1,7 @@
 # Build qmd binaries on version tags and publish to GitHub Releases.
 # Push a tag: git tag v1.0.0 && git push origin v1.0.0
+# Manual runs (workflow_dispatch) build and smoke-test every binary without
+# creating a release.
 
 name: Release
 
@@ -7,13 +9,14 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
   build-qmd:
-    name: build qmd
+    name: build qmd (${{ matrix.goos }}/${{ matrix.goarch }})
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -21,71 +24,92 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Native runners only: cgo (mattn/go-sqlite3 + FTS5) needs a C compiler
+        # and produces host-architecture binaries. Do not set GOOS/GOARCH here.
         include:
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04
             goos: linux
             goarch: amd64
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04-arm
             goos: linux
             goarch: arm64
-          - runner: macos-latest
+          - runner: macos-15-intel
             goos: darwin
             goarch: amd64
-          - runner: macos-latest
+          - runner: macos-15
             goos: darwin
             goarch: arm64
-          - runner: windows-latest
+          - runner: windows-2025
             goos: windows
             goarch: amd64
+    env:
+      ASSET: qmd-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goos == 'windows' && '.exe' || '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v4
+        uses: actions/setup-go@v7
         with:
-          go-version: '1.23'
+          go-version: '1.25'
+          cache: true
+
+      - name: Verify native target
+        run: |
+          set -euo pipefail
+          got="$(go env GOOS)/$(go env GOARCH)"
+          want="${{ matrix.goos }}/${{ matrix.goarch }}"
+          if [ "$got" != "$want" ]; then
+            echo "runner target is $got, matrix expects $want" >&2
+            exit 1
+          fi
 
       - name: Build qmd
         env:
-          CGO_ENABLED: '0'
+          CGO_ENABLED: '1'
         run: |
-          go build -tags fts5 -ldflags "-s -w" -o qmd${{ matrix.goos == 'windows' && '.exe' || '' }} ./cmd/qmd
+          set -euo pipefail
+          go build -tags fts5 -ldflags "-s -w" -o "$ASSET" ./cmd/qmd
 
-      - name: Rename artifact
+      - name: Smoke test (open a scratch SQLite store)
         run: |
-          if [ "${{ matrix.goos }}" = "windows" ]; then
-            mv qmd.exe qmd-${{ matrix.goos }}-${{ matrix.goarch }}.exe
-          else
-            mv qmd qmd-${{ matrix.goos }}-${{ matrix.goarch }}
-          fi
+          set -euo pipefail
+          "./$ASSET" --version
+          QMD_CONFIG_DIR="$RUNNER_TEMP/qmd-smoke-config" \
+          QMD_DB_DIR="$RUNNER_TEMP/qmd-smoke-db" \
+            "./$ASSET" status >/dev/null
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: qmd-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: qmd-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goos == 'windows' && '.exe' || '' }}
+          path: ${{ env.ASSET }}
+          if-no-files-found: error
 
   release:
     name: create release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [build-qmd]
+    if: github.ref_type == 'tag'
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
 
       - name: Prepare release assets
         run: |
+          set -euo pipefail
           mkdir -p release
-          for f in artifacts/*/qmd*; do [ -f "$f" ] && cp "$f" release/; done
+          find artifacts -type f -name 'qmd-*' -exec cp {} release/ \;
+          (cd release && sha256sum qmd-* > SHA256SUMS)
           ls -la release/
 
       - name: Create Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           draft: false
           generate_release_notes: true
           files: release/*
+          fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -29,7 +29,7 @@ func TestVersionFlagAndCommandAgree(t *testing.T) {
 	if flag != command {
 		t.Errorf("--version and version differ:\n--version: %q\nversion: %q", flag, command)
 	}
-	for _, want := range []string{"qmd version " + version, "Build: ", "Default embed model: "} {
+	for _, want := range []string{"qmd version " + version, "Build: ", "Default API embed model: "} {
 		if !strings.Contains(flag, want) {
 			t.Errorf("version output missing %q:\n%s", want, flag)
 		}

@@ -11,7 +11,7 @@ import (
 var queryCmd = &cobra.Command{
 	Use:   "query [query]",
 	Short: "Hybrid search (BM25 + vector)",
-	Long:  "Combines BM25 and vector search with RRF. Run 'qmd embed' for vector results. No reranker in Go build.",
+	Long:  "Combines BM25 and vector search with RRF. Run 'qmd embed' for vector results. Optional external cross-encoder rerank via QMD_RERANK_MODEL.",
 	Args:  cobra.MinimumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		initRoot()

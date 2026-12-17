@@ -24,7 +24,7 @@ func versionString() string {
 	if rev, when := buildIdentity(); rev != "" {
 		stamp = when.Format("2006-01-02 15:04Z") + " (" + rev + "), " + stamp
 	}
-	return fmt.Sprintf("qmd version %s\nBuild: %s\nDefault embed model: %s\n",
+	return fmt.Sprintf("qmd version %s\nBuild: %s\nDefault API embed model: %s\n",
 		version, stamp, llm.DefaultEmbedModel())
 }
 
