@@ -478,7 +478,7 @@ qmd embed
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `QMD_CONFIG_DIR` | `~/.config/qmd` | Directory holding `<index>.yml` and `CONFIG.yml` |
+| `QMD_CONFIG_DIR` | `~/.config/qmd` | Directory holding `<index>.yml` and `CONFIG.yml` (CLI flag: `--config-dir`) |
 | `QMD_DB_DIR` | (derived) | Directory for `<name>.sqlite` when the index file names no `db_path` |
 | `QMD_SERVER_CONFIG` | `<configdir>/CONFIG.yml` | Server config path, when `--server-config` is not given |
 | `XDG_CACHE_HOME` | `~/.cache` | Fallback cache directory for index SQLite files |

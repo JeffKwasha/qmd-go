@@ -51,7 +51,10 @@ scoring, and exact commands. The harness lives in
   conversational questions because FTS5 AND-matches all terms; ingestion and
   embeddings dominate wall time (tens of minutes on S tier). Historical run
   tables live in the local gitignored `history/Benchmarked.md` and are not
-  tracked in git; re-run to compare on current code.
+  tracked in git; re-run to compare on current code. Model choice strongly
+  affects retrieval/latency numbers, so reported results should name the
+  embedding/rerank model and endpoint used; this doc reports what we measured,
+  not a recommended model.
 
 ### 3. Synthetic vector-search benchmark (scaling and retention)
 
