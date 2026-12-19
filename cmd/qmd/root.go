@@ -120,6 +120,12 @@ func Execute() {
 
 func init() {
 	rootCmd.PersistentFlags().String("index", "", "Use named index (default: index.yml; update, embed and reads cover every index)")
+	rootCmd.PersistentFlags().String("config-dir", "", "Config directory (overrides QMD_CONFIG_DIR)")
+	rootCmd.PersistentPreRun = func(_ *cobra.Command, _ []string) {
+		if d, _ := rootCmd.PersistentFlags().GetString("config-dir"); d != "" {
+			_ = os.Setenv("QMD_CONFIG_DIR", d)
+		}
+	}
 	rootCmd.SetVersionTemplate("{{.Version}}")
 	rootCmd.AddCommand(versionCmd)
 }

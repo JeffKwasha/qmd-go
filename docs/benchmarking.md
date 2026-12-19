@@ -69,7 +69,9 @@ on FTS; embeddings (optional arm) dominate thereafter.
 | `memory-vec` | `memory_recall` after `qmd embed` | Vector contribution (requires an embedding endpoint; record model) |
 
 Report all arms you run; never report `memory-vec` without recording the
-embedding model + endpoint.
+embedding model + endpoint. Model choice strongly affects both retrieval
+quality and latency; report the models/config used with the numbers, not as a
+recommendation.
 
 ## 5. Scoring rules
 
