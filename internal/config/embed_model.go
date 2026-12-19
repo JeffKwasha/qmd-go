@@ -11,7 +11,7 @@ import (
 )
 
 // EmbedModelDefault is the model a new index starts from: $QMD_EMBED_MODEL,
-// then the build's own default.
+// then the build's own default (none).
 func EmbedModelDefault() string {
 	if m := strings.TrimSpace(os.Getenv("QMD_EMBED_MODEL")); m != "" {
 		return m
@@ -41,7 +41,7 @@ func EmbedModelSource(cfg *Config) string {
 	if strings.TrimSpace(os.Getenv("QMD_EMBED_MODEL")) != "" {
 		return "$QMD_EMBED_MODEL"
 	}
-	return "the build default"
+	return "no embed model configured"
 }
 
 // SetEmbedModel records model as embed_model in <name>.yml, leaving comments

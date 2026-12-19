@@ -43,14 +43,14 @@ type benchTurn struct {
 }
 
 type benchQuestion struct {
-	QuestionID       string      `json:"question_id"`
-	QuestionType     string      `json:"question_type"`
-	Question         string      `json:"question"`
-	QuestionDate     string      `json:"question_date"`
-	HaystackSessionIDs []string     `json:"haystack_session_ids"`
+	QuestionID         string        `json:"question_id"`
+	QuestionType       string        `json:"question_type"`
+	Question           string        `json:"question"`
+	QuestionDate       string        `json:"question_date"`
+	HaystackSessionIDs []string      `json:"haystack_session_ids"`
 	HaystackSessions   [][]benchTurn `json:"haystack_sessions"`
-	HaystackDates    []string    `json:"haystack_dates"`
-	AnswerSessionIDs []string    `json:"answer_session_ids"`
+	HaystackDates      []string      `json:"haystack_dates"`
+	AnswerSessionIDs   []string      `json:"answer_session_ids"`
 }
 
 func (q *benchQuestion) isAbstention() bool { return strings.HasSuffix(q.QuestionID, "_abs") }
@@ -381,7 +381,7 @@ func embedAll(st *store.Store, onProgress func(done, total int)) error {
 	}
 	model := os.Getenv("QMD_EMBED_MODEL")
 	if model == "" {
-		model = llm.DefaultEmbedModel()
+		return fmt.Errorf("QMD_EMBED_MODEL is required for the memory-vec bench arm")
 	}
 	client := llm.NewEmbedClient(model)
 	type benchDoc struct {

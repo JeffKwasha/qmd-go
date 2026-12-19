@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/ba0f3/qmd-go/internal/llm"
 )
 
 func TestEmbedModelPrecedence(t *testing.T) {
@@ -22,11 +20,11 @@ func TestEmbedModelPrecedence(t *testing.T) {
 	}
 
 	t.Setenv("QMD_EMBED_MODEL", "")
-	if got, want := EmbedModel(nil), llm.DefaultEmbedModel(); got != want {
-		t.Errorf("nothing configured: got %q, want the build default %q", got, want)
+	if got := EmbedModel(nil); got != "" {
+		t.Errorf("nothing configured: got %q, want empty (no built-in default)", got)
 	}
-	if got := EmbedModelSource(nil); !strings.Contains(got, "build default") {
-		t.Errorf("source = %q, want the build default", got)
+	if got := EmbedModelSource(nil); !strings.Contains(got, "no embed model configured") {
+		t.Errorf("source = %q, want no-model-configured message", got)
 	}
 }
 
