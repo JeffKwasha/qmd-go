@@ -278,6 +278,9 @@ func embedIndex(name string, force bool, modelOverride string) error {
 		model = config.EmbedModel(cfg)
 		source = config.EmbedModelSource(cfg)
 	}
+	if model == "" {
+		return fmt.Errorf("no embed model configured (set QMD_EMBED_MODEL, pass --model, or set embed_model in the index config)")
+	}
 
 	config.CurrentIndexName = name
 	dbPath, err := config.DBPathFor(name)

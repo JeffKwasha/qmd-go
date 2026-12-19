@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"os"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/ba0f3/qmd-go/internal/config"
-	"github.com/ba0f3/qmd-go/internal/llm"
 	"github.com/ba0f3/qmd-go/internal/store"
 	"github.com/spf13/cobra"
 )
@@ -24,8 +24,16 @@ func versionString() string {
 	if rev, when := buildIdentity(); rev != "" {
 		stamp = when.Format("2006-01-02 15:04Z") + " (" + rev + "), " + stamp
 	}
-	return fmt.Sprintf("qmd version %s\nBuild: %s\nDefault API embed model: %s\n",
-		version, stamp, llm.DefaultEmbedModel())
+	embed := strings.TrimSpace(os.Getenv("QMD_EMBED_MODEL"))
+	if embed == "" {
+		embed = "(not set; use QMD_EMBED_MODEL or `qmd embed --model <name>`)"
+	}
+	rerank := strings.TrimSpace(os.Getenv("QMD_RERANK_MODEL"))
+	if rerank == "" {
+		rerank = "(not set; set QMD_RERANK_MODEL)"
+	}
+	return fmt.Sprintf("qmd version %s\nBuild: %s\nEmbed model (env): %s\nRerank model: %s\n",
+		version, stamp, embed, rerank)
 }
 
 // buildIdentity reports the commit the binary was built from and when it was
