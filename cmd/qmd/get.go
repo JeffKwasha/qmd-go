@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 
 	"github.com/ba0f3/qmd-go/internal/config"
@@ -26,15 +25,7 @@ var getCmd = &cobra.Command{
 			maxLines = 0 // output full document (no line limit)
 		}
 
-		// Parse :line suffix (e.g. file.md:100)
-		if fromLine == 0 && strings.Contains(input, ":") {
-			if idx := strings.LastIndex(input, ":"); idx >= 0 {
-				if n, err := strconv.Atoi(input[idx+1:]); err == nil {
-					fromLine = n
-					input = input[:idx]
-				}
-			}
-		}
+		input, fromLine = splitLineSuffix(input, fromLine)
 
 		initRoot()
 		sources, err := resolveSources()

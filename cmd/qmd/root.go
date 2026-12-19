@@ -12,7 +12,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const version = "1.0.0"
+const version = "1.5.0"
 
 // versionString answers "which build is this?" in one line per fact. `qmd
 // --version` and `qmd version` print it, because the CLI's file formats change

@@ -303,11 +303,7 @@ func runVectors(sources []indexSource, query string, limit int, minScore float64
 		if err := checkModel(src); err != nil {
 			return nil, err
 		}
-		client, err := llm.NewEmbedClient(config.EmbedModel(src.Cfg))
-		if err != nil {
-			errs = append(errs, fmt.Errorf("index %q: %w", src.Name, err))
-			continue
-		}
+		client := llm.NewEmbedClient(config.EmbedModel(src.Cfg))
 		emb, err := client.Embed(formatQueryForEmbedding(query))
 		if err != nil {
 			errs = append(errs, fmt.Errorf("index %q: %w", src.Name, err))

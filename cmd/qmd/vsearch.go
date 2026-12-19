@@ -20,13 +20,8 @@ var vsearchCmd = &cobra.Command{
 	Run: func(cmd *cobra.Command, args []string) {
 		initRoot()
 		query := strings.Join(args, " ")
-		limit, _ := cmd.Flags().GetInt("n")
-		minScore, _ := cmd.Flags().GetFloat64("min-score")
-		collection, _ := cmd.Flags().GetString("collection")
-		full, _ := cmd.Flags().GetBool("full")
-		lineNumbers, _ := cmd.Flags().GetBool("line-numbers")
-		format := getFormatFlag(cmd)
-		if limit <= 0 {
+		flags := parseSearchFlags(cmd)
+		if flags.limit <= 0 {
 			fmt.Println("No results found.")
 			return
 		}
@@ -38,49 +33,23 @@ var vsearchCmd = &cobra.Command{
 		}
 		defer closeSources(sources)
 
-		hasVectors := false
-		for _, src := range sources {
-			if src.hasVectors() {
-				hasVectors = true
-				break
-			}
-		}
-		if !hasVectors {
+		if !anyHasVectors(sources) {
 			fmt.Fprintln(os.Stderr, "Vector index not found. Run 'qmd embed' first.")
 			os.Exit(1)
 		}
 
-		hits, err := runVectors(sources, query, limit, minScore, collection)
+		hits, err := runVectors(sources, query, flags.limit, flags.minScore, flags.collection)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		if len(hits) > limit {
-			hits = hits[:limit]
-		}
-		if len(hits) == 0 {
+		if !writeSearchHits(hits, flags.limit, flags, len(sources) > 1) {
 			fmt.Println("No results found.")
-			return
 		}
-		rows := make([]SearchOutputRow, 0, len(hits))
-		for _, h := range hits {
-			rows = append(rows, rowFromHit(h, full, len(sources) > 1))
-		}
-		WriteSearchOutput(rows, format, full, lineNumbers)
 	},
 }
 
 func init() {
-	vsearchCmd.Flags().IntP("n", "n", 5, "Number of results")
-	vsearchCmd.Flags().StringP("collection", "c", "", "Restrict to collection")
-	vsearchCmd.Flags().Float64("min-score", 0.3, "Minimum score threshold")
-	vsearchCmd.Flags().Bool("full", false, "Show full document content")
-	vsearchCmd.Flags().Bool("line-numbers", false, "Add line numbers")
-	vsearchCmd.Flags().String("format", "cli", "Output: cli, json, csv, md, xml, files")
-	vsearchCmd.Flags().Bool("json", false, "JSON output")
-	vsearchCmd.Flags().Bool("csv", false, "CSV output")
-	vsearchCmd.Flags().Bool("md", false, "Markdown output")
-	vsearchCmd.Flags().Bool("xml", false, "XML output")
-	vsearchCmd.Flags().Bool("files", false, "Output docid,score,filepath,context")
+	addSearchFlags(vsearchCmd, 0.3)
 	rootCmd.AddCommand(vsearchCmd)
 }
