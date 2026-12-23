@@ -2,7 +2,7 @@ name: Go
 
 on:
   push:
-    branches: [ "main", "ci/probe" ]
+    branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
