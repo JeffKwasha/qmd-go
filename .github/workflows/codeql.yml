@@ -7,7 +7,7 @@ name: "CodeQL"
 
 on:
   push:
-    branches: [ "main", "ci/fix-workflows" ]
+    branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
   schedule:
