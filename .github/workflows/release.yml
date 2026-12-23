@@ -17,7 +17,7 @@ permissions:
 jobs:
   test:
     name: test
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
 
@@ -43,17 +43,11 @@ jobs:
         # Native runners only: cgo (mattn/go-sqlite3 + FTS5) needs a C compiler
         # and produces host-architecture binaries. Do not set GOOS/GOARCH here.
         include:
-          - runner: ubuntu-24.04
+          - runner: ubuntu-26.04
             goos: linux
             goarch: amd64
-          - runner: ubuntu-24.04-arm
+          - runner: ubuntu-26.04-arm
             goos: linux
-            goarch: arm64
-          - runner: macos-15-intel
-            goos: darwin
-            goarch: amd64
-          - runner: macos-15
-            goos: darwin
             goarch: arm64
           - runner: windows-2025
             goos: windows
@@ -103,7 +97,7 @@ jobs:
 
   release:
     name: create release
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     needs: [build-qmd]
     if: github.ref_type == 'tag'
     steps:
