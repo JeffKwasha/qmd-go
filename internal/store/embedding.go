@@ -314,10 +314,11 @@ func cosineBlob(query []float32, queryNorm float64, blob []byte) (float64, bool)
 	return dot / (queryNorm * math.Sqrt(normB)), true
 }
 
-// SearchVectorsBrute streams chunks in documents-first order, collapsing to the
-// best chunk per active document (equal scores prefer smaller pos) and returns
-// up to limit DOCUMENTS sorted by score desc, document id asc, pos asc. Winner
-// rows are hydrated by (id, hash, active=1), so a concurrent update or delete
+// SearchVectorsBrute streams chunks in content_docs-first order, collapsing to
+// the best chunk per content hash (equal scores prefer smaller pos) and returns
+// up to limit DOCUMENTS sorted by score desc, content_docs id asc, pos asc.
+// Winner rows are rechecked against active content_docs and hydrated at the
+// canonical (collection-scoped) active path, so a concurrent update or delete
 // skips the stale winner instead of returning mismatched content.
 func (s *Store) SearchVectorsBrute(queryEmbedding []float32, limit int, collection string) ([]VecSearchResult, error) {
 	if limit <= 0 {
@@ -329,18 +330,21 @@ func (s *Store) SearchVectorsBrute(queryEmbedding []float32, limit int, collecti
 	}
 	queryNorm = math.Sqrt(queryNorm)
 
+	// REQ-IDX-02 (docs/index-model.md): scan one row per content hash instead of
+	// one per path; duplicate paths cannot multiply scan work or winner slots.
 	query := `
-		SELECT d.id, d.hash, cv.seq, cv.pos, eb.embedding
-		FROM documents d
-		CROSS JOIN content_vectors cv ON cv.hash = d.hash
+		SELECT cd.id, cd.hash, cv.seq, cv.pos, eb.embedding
+		FROM content_docs cd
+		CROSS JOIN content_vectors cv ON cv.hash = cd.hash
 		CROSS JOIN embedding_blobs eb ON eb.hash_seq = cv.hash || '_' || cv.seq
-		WHERE d.active = 1`
+		WHERE cd.active = 1`
 	var args []any
 	if collection != "" {
-		query += ` AND d.id IN (SELECT id FROM documents WHERE collection = ?)`
+		query += ` AND EXISTS (SELECT 1 FROM documents d
+			WHERE d.hash = cd.hash AND d.active = 1 AND d.collection = ?)`
 		args = append(args, collection)
 	}
-	query += ` ORDER BY d.id, cv.seq`
+	query += ` ORDER BY cd.id, cv.seq`
 
 	rows, err := s.DB.Query(query, args...)
 	if err != nil {
@@ -406,24 +410,39 @@ func (s *Store) SearchVectorsBrute(queryEmbedding []float32, limit int, collecti
 	sort.Slice(winners, func(i, j int) bool { return winnerBetter(winners[i], winners[j]) })
 	out := make([]VecSearchResult, 0, len(winners))
 	for _, w := range winners {
-		var r VecSearchResult
+		var active int
+		var body string
 		err := s.DB.QueryRow(`
-			SELECT
-				'qmd://' || d.collection || '/' || d.path,
-				d.collection || '/' || d.path,
-				d.title, content.doc, d.hash
-			FROM documents d
-			JOIN content ON content.hash = d.hash
-			WHERE d.id = ? AND d.hash = ? AND d.active = 1
-		`, w.id, w.hash).Scan(&r.Filepath, &r.DisplayPath, &r.Title, &r.Body, &r.Hash)
+			SELECT cd.active, content.doc
+			FROM content_docs cd
+			JOIN content ON content.hash = cd.hash
+			WHERE cd.id = ? AND cd.hash = ?
+		`, w.id, w.hash).Scan(&active, &body)
+		if err != nil {
+			if err == sql.ErrNoRows {
+				continue
+			}
+			return nil, err
+		}
+		if active == 0 {
+			continue
+		}
+		col, path, title, err := s.canonicalActivePath(w.hash, collection)
 		if err == sql.ErrNoRows {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		r.Score = w.score
-		r.Pos = w.pos
+		r := VecSearchResult{
+			Filepath:    "qmd://" + col + "/" + path,
+			DisplayPath: col + "/" + path,
+			Title:       title,
+			Body:        body,
+			Hash:        w.hash,
+			Score:       w.score,
+			Pos:         w.pos,
+		}
 		out = append(out, r)
 	}
 	return out, nil

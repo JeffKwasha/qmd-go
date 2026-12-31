@@ -187,7 +187,9 @@ func fuseLists(lists [][]fusedHit) []fusedHit {
 	sums := make(map[string]float64)
 	for _, list := range lists {
 		for rank, h := range list {
-			key := h.Index + "\x00" + h.Filepath
+			// REQ-IDX-02 (docs/index-model.md): dedup FTS/vector hits by content
+			// hash within an index; different mounted indexes stay distinct.
+			key := h.Index + "\x00" + h.Hash
 			if _, ok := byKey[key]; !ok {
 				copied := h
 				byKey[key] = &copied

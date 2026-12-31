@@ -417,7 +417,7 @@ func statusTool(sources []indexSource) func(context.Context, *mcp.CallToolReques
 			}
 			lines = append(lines,
 				label,
-				"  Total documents: "+strconv.Itoa(st.DocCount),
+				"  Total documents: "+strconv.Itoa(st.DocCount)+", paths: "+strconv.Itoa(st.PathCount),
 				"  Needs embedding: "+strconv.Itoa(needsEmbed),
 				"  Vector index: "+strconv.FormatBool(hasVec),
 				"  Collections: "+strconv.Itoa(len(st.Collections)),
@@ -426,8 +426,8 @@ func statusTool(sources []indexSource) func(context.Context, *mcp.CallToolReques
 				lines = append(lines, "    - "+c.Name+" ("+strconv.Itoa(c.ActiveCount)+" docs)")
 			}
 			structured = append(structured, map[string]any{
-				"index": src.Name, "totalDocuments": st.DocCount, "needsEmbedding": needsEmbed,
-				"hasVectorIndex": hasVec, "collections": st.Collections,
+				"index": src.Name, "totalDocuments": st.DocCount, "totalPaths": st.PathCount,
+				"needsEmbedding": needsEmbed, "hasVectorIndex": hasVec, "collections": st.Collections,
 			})
 		}
 		return &mcp.CallToolResult{
