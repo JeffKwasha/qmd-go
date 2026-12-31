@@ -77,6 +77,13 @@ A key never belongs to two groups.
 either run; a missing `<name>.yml` is an error, not a silent no-op. Both skip
 `CONFIG.yml`.
 
+### Collection traversal (REQ-IDX-01)
+
+`qmd update` expands each collection's pattern without following directory
+symlinks, so a self-referential link (for example `loop -> .`) terminates
+instead of looping. Symlinks to regular files are read at their link path;
+directory symlinks are not traversed.
+
 Embeddings are per model, and the vector's dimension is part of the data: an
 index holding vectors from model A cannot be queried with model B. The model an
 index needs lives in its own file, because the index is a file and the model is
