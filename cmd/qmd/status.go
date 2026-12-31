@@ -40,7 +40,7 @@ var statusCmd = &cobra.Command{
 		fmt.Println("Size:", sizeStr)
 		fmt.Println()
 		fmt.Println("Documents")
-		fmt.Printf("  Total:    %d files indexed\n", st.DocCount)
+		fmt.Printf("  Total:    %d documents, %d paths\n", st.DocCount, st.PathCount)
 		fmt.Printf("  Vectors:  %d embedded\n\n", st.VectorCount)
 
 		cfg, _ := config.LoadConfig()

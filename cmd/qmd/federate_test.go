@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,12 +26,12 @@ func TestFuseListsKeepsSingleIndexScores(t *testing.T) {
 
 func TestFuseListsMergesByRankAcrossIndexes(t *testing.T) {
 	pub := []fusedHit{
-		{Index: "public", Filepath: "qmd://pub/a.md"},
-		{Index: "public", Filepath: "qmd://pub/b.md"},
+		{Index: "public", Filepath: "qmd://pub/a.md", Hash: "aaaaaa"},
+		{Index: "public", Filepath: "qmd://pub/b.md", Hash: "bbbbbb"},
 	}
 	priv := []fusedHit{
-		{Index: "private", Filepath: "qmd://priv/b.md"},
-		{Index: "private", Filepath: "qmd://pub/a.md"},
+		{Index: "private", Filepath: "qmd://priv/b.md", Hash: "bbbbbb"},
+		{Index: "private", Filepath: "qmd://pub/a.md", Hash: "aaaaaa"},
 	}
 	got := fuseLists([][]fusedHit{pub, priv})
 	// Four entries: the same path under two indexes is two documents, so the
@@ -53,20 +54,24 @@ func TestFuseListsMergesByRankAcrossIndexes(t *testing.T) {
 		t.Errorf("hits were merged across indexes: %+v", got)
 	}
 
-	// Within one index the same path from two lists (hybrid) is one result.
-	fts := []fusedHit{{Index: "public", Filepath: "qmd://pub/a.md"}}
-	vec := []fusedHit{{Index: "public", Filepath: "qmd://pub/a.md"}}
+	// REQ-IDX-02 (docs/index-model.md): within one index, hits sharing a hash
+	// merge even if hydrated at different alias paths.
+	fts := []fusedHit{{Index: "public", Filepath: "qmd://pub/a.md", Hash: "aaaaaa"}}
+	vec := []fusedHit{{Index: "public", Filepath: "qmd://pub/alias.md", Hash: "aaaaaa"}}
 	if merged := fuseLists([][]fusedHit{fts, vec}); len(merged) != 1 {
-		t.Fatalf("hybrid lists were not merged: %+v", merged)
+		t.Fatalf("REQ-IDX-02: hybrid lists were not merged: %+v", merged)
 	}
 }
 
 func TestFuseListsScoresFallWithRank(t *testing.T) {
 	var list []fusedHit
 	for i := 0; i < 5; i++ {
-		list = append(list, fusedHit{Index: "public", Filepath: "qmd://pub/doc" + string(rune('a'+i)) + ".md"})
+		list = append(list, fusedHit{
+			Index: "public", Filepath: "qmd://pub/doc" + string(rune('a'+i)) + ".md",
+			Hash: fmt.Sprintf("hash%02d", i),
+		})
 	}
-	other := []fusedHit{{Index: "private", Filepath: "qmd://priv/x.md"}}
+	other := []fusedHit{{Index: "private", Filepath: "qmd://priv/x.md", Hash: "otherhash"}}
 	got := fuseLists([][]fusedHit{list, other})
 	for i := 1; i < len(got); i++ {
 		if got[i].Score > got[i-1].Score {

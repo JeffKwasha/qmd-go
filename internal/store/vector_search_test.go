@@ -82,42 +82,40 @@ func naiveCosine(query []float32, blob []byte) (float64, bool) {
 	return dot / (math.Sqrt(normA) * math.Sqrt(normB)), true
 }
 
+// naiveVectorSearch is the REQ-IDX-02 reference: one best chunk per content
+// hash, hydrated at the canonical active path for the (optional) collection.
 func naiveVectorSearch(t *testing.T, s *Store, query []float32, limit int, collection string) []VecSearchResult {
 	t.Helper()
 	q := `
-		SELECT d.id, d.hash, cv.pos, eb.embedding,
-			'qmd://' || d.collection || '/' || d.path,
-			d.collection || '/' || d.path,
-			d.title, content.doc
-		FROM documents d
-		JOIN content_vectors cv ON cv.hash = d.hash
+		SELECT cd.id, cd.hash, cv.pos, eb.embedding
+		FROM content_docs cd
+		JOIN content_vectors cv ON cv.hash = cd.hash
 		JOIN embedding_blobs eb ON eb.hash_seq = cv.hash || '_' || cv.seq
-		JOIN content ON content.hash = d.hash
-		WHERE d.active = 1`
+		WHERE cd.active = 1`
 	var args []any
 	if collection != "" {
-		q += ` AND d.collection = ?`
+		q += ` AND EXISTS (SELECT 1 FROM documents d
+			WHERE d.hash = cd.hash AND d.active = 1 AND d.collection = ?)`
 		args = append(args, collection)
 	}
-	q += ` ORDER BY d.id, cv.seq`
+	q += ` ORDER BY cd.id, cv.seq`
 	rows, err := s.DB.Query(q, args...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
 	type cand struct {
-		id                int64
-		hash              string
-		pos               int
-		score             float64
-		filepath, display string
-		title, body       string
+		id          int64
+		hash        string
+		pos         int
+		score       float64
+		filepath, display, title, body string
 	}
-	best := make(map[int64]cand)
+	best := make(map[string]cand)
 	for rows.Next() {
 		var c cand
 		var blob []byte
-		if err := rows.Scan(&c.id, &c.hash, &c.pos, &blob, &c.filepath, &c.display, &c.title, &c.body); err != nil {
+		if err := rows.Scan(&c.id, &c.hash, &c.pos, &blob); err != nil {
 			t.Fatal(err)
 		}
 		score, ok := naiveCosine(query, blob)
@@ -125,9 +123,9 @@ func naiveVectorSearch(t *testing.T, s *Store, query []float32, limit int, colle
 			continue
 		}
 		c.score = score
-		prev, exists := best[c.id]
+		prev, exists := best[c.hash]
 		if !exists || c.score > prev.score || (c.score == prev.score && c.pos < prev.pos) {
-			best[c.id] = c
+			best[c.hash] = c
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -151,9 +149,26 @@ func naiveVectorSearch(t *testing.T, s *Store, query []float32, limit int, colle
 	}
 	out := make([]VecSearchResult, 0, len(list))
 	for _, c := range list {
+		pathQ := `SELECT collection, path, title FROM documents
+			WHERE hash = ? AND active = 1`
+		pathArgs := []any{c.hash}
+		if collection != "" {
+			pathQ += ` AND collection = ?`
+			pathArgs = append(pathArgs, collection)
+		}
+		pathQ += ` ORDER BY collection, path LIMIT 1`
+		var col, path, title string
+		if err := s.DB.QueryRow(pathQ, pathArgs...).Scan(&col, &path, &title); err != nil {
+			continue
+		}
+		var body string
+		if err := s.DB.QueryRow(`SELECT doc FROM content WHERE hash = ?`, c.hash).Scan(&body); err != nil {
+			t.Fatal(err)
+		}
+		display := col + "/" + path
 		out = append(out, VecSearchResult{
-			Filepath: c.filepath, DisplayPath: c.display, Title: c.title,
-			Body: c.body, Score: c.score, Hash: c.hash, Pos: c.pos,
+			Filepath: "qmd://" + display, DisplayPath: display, Title: title,
+			Body: body, Score: c.score, Hash: c.hash, Pos: c.pos,
 		})
 	}
 	return out
@@ -297,18 +312,20 @@ func TestSearchVectorsBruteSkipsStaleHydration(t *testing.T) {
 
 func vectorEQP(t *testing.T, s *Store, collection string) string {
 	t.Helper()
+	// REQ-IDX-02: matches SearchVectorsBrute's streaming scan.
 	query := `
-		SELECT d.id, d.hash, cv.seq, cv.pos, eb.embedding
-		FROM documents d
-		CROSS JOIN content_vectors cv ON cv.hash = d.hash
+		SELECT cd.id, cd.hash, cv.seq, cv.pos, eb.embedding
+		FROM content_docs cd
+		CROSS JOIN content_vectors cv ON cv.hash = cd.hash
 		CROSS JOIN embedding_blobs eb ON eb.hash_seq = cv.hash || '_' || cv.seq
-		WHERE d.active = 1`
+		WHERE cd.active = 1`
 	args := []any{}
 	if collection != "" {
-		query += ` AND d.id IN (SELECT id FROM documents WHERE collection = ?)`
+		query += ` AND EXISTS (SELECT 1 FROM documents d
+			WHERE d.hash = cd.hash AND d.active = 1 AND d.collection = ?)`
 		args = append(args, collection)
 	}
-	query += ` ORDER BY d.id, cv.seq`
+	query += ` ORDER BY cd.id, cv.seq`
 	rows, err := s.DB.Query("EXPLAIN QUERY PLAN "+query, args...)
 	if err != nil {
 		t.Fatal(err)

@@ -58,11 +58,31 @@ func insertContent(e execer, hash, content string, createdAt time.Time) error {
 	return err
 }
 
+// REQ-IDX-02 (docs/index-model.md): revive a deactivated path row if one exists;
+// otherwise plain INSERT so an active duplicate still violates UNIQUE(collection, path).
+// An ON CONFLICT ... DO UPDATE ... WHERE active = 0 would silently ignore active
+// conflicts instead of raising.
 func insertDocument(e execer, collection, path, title, hash string, createdAt, modifiedAt time.Time) error {
-	_, err := e.Exec(`
+	created := createdAt.Format(time.RFC3339)
+	modified := modifiedAt.Format(time.RFC3339)
+	res, err := e.Exec(`
+		UPDATE documents SET title = ?, hash = ?, created_at = ?, modified_at = ?, active = 1
+		WHERE collection = ? AND path = ? AND active = 0
+	`, title, hash, created, modified, collection, path)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	_, err = e.Exec(`
 		INSERT INTO documents (collection, path, title, hash, created_at, modified_at, active)
 		VALUES (?, ?, ?, ?, ?, ?, 1)
-	`, collection, path, title, hash, createdAt.Format(time.RFC3339), modifiedAt.Format(time.RFC3339))
+	`, collection, path, title, hash, created, modified)
 	return err
 }
 

@@ -123,10 +123,13 @@ func (s *Store) FindByDocid(docid string) (collection, path, hash string, err er
 	if len(docid) == 0 {
 		return "", "", "", nil
 	}
+	// REQ-IDX-02 (docs/index-model.md): deterministic path choice when one hash
+	// has multiple active paths.
 	err = s.DB.QueryRow(`
 		SELECT d.collection, d.path, d.hash
 		FROM documents d
 		WHERE d.hash LIKE ? AND d.active = 1
+		ORDER BY d.collection, d.path
 		LIMIT 1
 	`, docid+"%").Scan(&collection, &path, &hash)
 	if err != nil {
