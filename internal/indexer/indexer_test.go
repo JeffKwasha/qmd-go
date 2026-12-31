@@ -76,3 +76,59 @@ func TestIndexFiles(t *testing.T) {
 		t.Error("Document should be deactivated")
 	}
 }
+
+// REQ-IDX-01 (docs/http-mcp.md, "Collection traversal"): expansion must not
+// follow directory symlinks, even when they point back into the collection.
+func TestIndexFilesDoesNotFollowSymlinkLoops(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "notes", "keep.md"), []byte("# Keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range [][2]string{
+		{filepath.Join(root, "loop"), "."},
+		{filepath.Join(root, "notes", "up"), ".."},
+		{filepath.Join(root, "link.md"), filepath.Join("notes", "keep.md")},
+	} {
+		if err := os.Symlink(link[1], link[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "index.sqlite")
+	s, err := store.NewStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	for _, pattern := range []string{"**/*.md", "**"} {
+		done := make(chan error, 1)
+		go func() { done <- IndexFiles(s, "testcol", root, pattern) }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("IndexFiles(%q): %v", pattern, err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("REQ-IDX-01: IndexFiles(%q) did not terminate with a self-referential symlink", pattern)
+		}
+	}
+
+	paths, err := s.GetActiveDocumentPaths("testcol")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"notes/keep.md": true, "link.md": true}
+	for _, p := range paths {
+		if !want[p] {
+			t.Errorf("unexpected indexed path %q (directory symlink followed?)", p)
+		}
+		delete(want, p)
+	}
+	for p := range want {
+		t.Errorf("missing indexed path %q", p)
+	}
+}

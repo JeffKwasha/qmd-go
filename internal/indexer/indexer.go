@@ -98,8 +98,9 @@ func IndexFiles(s *store.Store, collectionName, rootPath, pattern string) error 
 
 	now := time.Now()
 
-	// Use doublestar to find files
-	files, err := doublestar.Glob(fsys, pattern)
+	// REQ-IDX-01 (docs/http-mcp.md): do not follow directory symlinks while
+	// expanding the pattern; a symlink cycle would otherwise recurse forever.
+	files, err := doublestar.Glob(fsys, pattern, doublestar.WithNoFollow())
 	if err != nil {
 		return err
 	}
